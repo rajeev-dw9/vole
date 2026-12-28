@@ -17,24 +17,30 @@ import (
 )
 
 var (
-	jsonMode = flag.Bool("json", false, "output analysis as JSON instead of TUI")
+	jsonMode  = flag.Bool("json", false, "output analysis as JSON instead of TUI")
+	freshMode = flag.Bool("fresh", false, "with --json, ignore cached sizes and measure again")
+	waitMode  = flag.Bool("wait", false, "with --json, give a large folder in the overview more time")
+	trashMode = flag.Bool("trash", false, "move the given paths to the Trash and exit")
 )
 
 // usageText is the help every other Mole subcommand prints by hand. The Go flag
 // package would otherwise render "Usage of /usr/local/bin/analyze-go:", naming a
 // bundled binary the user never typed, so the text is written out here instead.
-const usageText = `Usage: mo analyze [OPTIONS] [PATH]
+const usageText = `Usage: vole analyze [OPTIONS] [PATH]
 
 Explore disk usage. Without PATH, scans a machine-wide overview.
 
 Options:
   --json          Output the analysis as JSON instead of the interactive TUI
+  --fresh         With --json: ignore cached sizes and measure again
+  --wait          With --json: give a large folder in the overview up to 5 minutes
+  --trash PATH... Move the paths to the Trash (same checks as the TUI) and exit
   -h, --help      Show this help message
 
 Examples:
-  mo analyze                 Machine-wide overview
-  mo analyze ~/.cache        Scan one directory
-  mo analyze --json /mnt     Machine-readable output
+  vole analyze                 Machine-wide overview
+  vole analyze ~/.cache        Scan one directory
+  vole analyze --json /mnt     Machine-readable output
 `
 
 // parseArgs applies Mole's CLI conventions to the flag package: help goes to
@@ -42,15 +48,21 @@ Examples:
 // every bash subcommand does, rather than the flag package's stderr-and-2.
 // It returns the exit code and whether main should keep running.
 func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
-	flag.CommandLine.Init("mo analyze", flag.ContinueOnError)
+	flag.CommandLine.Init("vole analyze", flag.ContinueOnError)
 	// Parse must not print: this function decides which stream each message
 	// belongs on, and the default handler writes usage to stderr for both.
 	flag.CommandLine.SetOutput(io.Discard)
 	flag.CommandLine.Usage = func() {}
 
 	err := flag.CommandLine.Parse(args)
-	if err == nil && flag.CommandLine.NArg() > 1 {
+	if err == nil && !*trashMode && flag.CommandLine.NArg() > 1 {
 		err = fmt.Errorf("unexpected argument: %q (analyze accepts one path)", flag.CommandLine.Arg(1))
+	}
+	if err == nil && *freshMode && !*jsonMode {
+		err = errors.New("--fresh works only with --json; press R in the interactive view")
+	}
+	if err == nil && *waitMode && !*jsonMode {
+		err = errors.New("--wait works only with --json; the interactive view always waits")
 	}
 	switch {
 	case errors.Is(err, flag.ErrHelp):
@@ -58,7 +70,7 @@ func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
 		return 0, false
 	case err != nil:
 		_, _ = fmt.Fprintln(stderr, err)
-		_, _ = fmt.Fprintln(stderr, "Use 'mo analyze --help' for usage information")
+		_, _ = fmt.Fprintln(stderr, "Use 'vole analyze --help' for usage information")
 		return 1, false
 	}
 	return 0, true
@@ -69,6 +81,10 @@ func main() {
 		os.Exit(code)
 	}
 
+	if *trashMode {
+		os.Exit(runTrashMode(flag.Args(), os.Stdout, os.Stderr))
+	}
+
 	abs, isOverview, err := resolveScanTarget(os.Getenv("MO_ANALYZE_PATH"), flag.Args())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -77,7 +93,11 @@ func main() {
 
 	go pruneAnalyzerCache()
 	if *jsonMode {
-		runJSONMode(abs, isOverview)
+		policy := scanCacheReuse
+		if *freshMode {
+			policy = scanCacheBypass
+		}
+		runJSONMode(abs, isOverview, policy)
 	} else {
 		runTUIMode(abs, isOverview)
 	}

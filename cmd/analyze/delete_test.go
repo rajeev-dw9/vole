@@ -204,7 +204,7 @@ func TestValidateTrashTargetAllowsRegularUserPaths(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join(home, "Downloads", "old.zip"),
 		filepath.Join(home, ".cache", "pip", "wheels"),
-		filepath.Join(home, ".cache", "mole", "x"),
+		filepath.Join(home, ".cache", "vole", "x"),
 		filepath.Join(home, ".local", "share", "mise", "installs"),
 		filepath.Join(home, "project", "node_modules"),
 		filepath.Join(home, ".config", "ssh-notes"),
@@ -554,7 +554,7 @@ func TestAnalyzeDeleteRefusesAnySocketInTmpAndAFolderHoldingOne(t *testing.T) {
 }
 
 func TestDirectoryHoldsSocketRetriesInterruptedOpen(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "mole-sock-")
+	dir, err := os.MkdirTemp("/tmp", "vole-sock-")
 	if err != nil {
 		t.Fatal(err)
 	}

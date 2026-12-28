@@ -430,7 +430,7 @@ func TestDiskCriticalNeedsNinetyPercentAndUnderThirtyGBFree(t *testing.T) {
 		{"exactly 30 GB free is not under the floor", 97, 1000 * gb, 970 * gb, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			disk := DiskStatus{Mount: "/", UsedPercent: tc.usedPct, Total: tc.total, Used: tc.use}
+			disk := DiskStatus{Mount: "/", UsedPercent: tc.usedPct, Total: tc.total, Used: tc.use, Available: tc.total - tc.use}
 			_, msg := calculateHealthScore(CPUStatus{}, MemoryStatus{}, []DiskStatus{disk}, DiskIOStatus{}, ThermalStatus{}, nil, "")
 			if strings.Contains(msg, "Disk Almost Full") != tc.want {
 				t.Fatalf("health message %q, want critical=%v", msg, tc.want)
@@ -440,5 +440,29 @@ func TestDiskCriticalNeedsNinetyPercentAndUnderThirtyGBFree(t *testing.T) {
 				t.Fatalf("diagnosis %q, want critical=%v", line, tc.want)
 			}
 		})
+	}
+}
+
+// ext4 keeps blocks for root: this disk refuses writes while total minus used
+// still says 50 GB.
+func TestFullDiskWithReservedBlocksIsCritical(t *testing.T) {
+	const gb = 1_000_000_000
+	disks := []DiskStatus{{Mount: "/", UsedPercent: 100, Total: 1000 * gb, Used: 950 * gb, Available: 0}}
+	_, msg := calculateHealthScore(CPUStatus{}, MemoryStatus{}, disks, DiskIOStatus{}, ThermalStatus{}, nil, "")
+	if !strings.Contains(msg, "Disk Almost Full") {
+		t.Fatalf("health message = %q", msg)
+	}
+	if line := statusDiagnosisLine(MetricsSnapshot{Disks: disks}); line != "Disk low, 0 free" {
+		t.Fatalf("diagnosis = %q", line)
+	}
+}
+
+func TestHealthScoreJudgesRootNotTheFirstDisk(t *testing.T) {
+	const gb = 1_000_000_000
+	data := DiskStatus{Mount: "/data", UsedPercent: 10, Total: 4000 * gb, Used: 400 * gb, Available: 3600 * gb}
+	root := DiskStatus{Mount: "/", UsedPercent: 99, Total: 100 * gb, Used: 99 * gb, Available: gb}
+	score, msg := calculateHealthScore(CPUStatus{}, MemoryStatus{}, []DiskStatus{data, root}, DiskIOStatus{}, ThermalStatus{}, nil, "")
+	if score > 85 || !strings.Contains(msg, "Disk Almost Full") {
+		t.Fatalf("full root scored %d, %q", score, msg)
 	}
 }

@@ -60,7 +60,7 @@ func TestHomeBrowseUsesFullScanDespiteOverviewSnapshot(t *testing.T) {
 			if live.result.TotalSize != cold.result.TotalSize || live.result.TotalFiles != cold.result.TotalFiles || live.result.State != scanComplete || !slices.ContainsFunc(live.result.LargeFiles, func(file fileEntry) bool { return file.Path == large }) {
 				t.Errorf("warm live scan got %d bytes, %d files, state %s, large files %v; want full scan of %d bytes and %d files including %s", live.result.TotalSize, live.result.TotalFiles, live.result.State, live.result.LargeFiles, cold.result.TotalSize, cold.result.TotalFiles, large)
 			}
-			json := performDirectoryScanForJSON(home)
+			json := performDirectoryScanForJSON(home, scanCacheReuse)
 			if json.TotalSize != cold.result.TotalSize || json.TotalFiles != cold.result.TotalFiles || json.ScanStatus != scanComplete || !slices.ContainsFunc(json.LargeFiles, func(file jsonFileEntry) bool { return file.Path == large }) {
 				t.Errorf("directory JSON got %d bytes, %d files, state %s, large files %v; want full scan of %d bytes and %d files including %s", json.TotalSize, json.TotalFiles, json.ScanStatus, json.LargeFiles, cold.result.TotalSize, cold.result.TotalFiles, large)
 			}

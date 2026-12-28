@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Propose uninstall leftover aliases from xdg-ninja's catalog (offline).
 
-Not run by Mole. It reads xdg-ninja's programs/*.json (MIT, Copyright 2022
+Not run by Vole. It reads xdg-ninja's programs/*.json (MIT, Copyright 2022
 b3nj5m1n, https://github.com/b3nj5m1n/xdg-ninja) and package name lists, and
 prints one TSV row per catalog path:
 
     verdict  reason  program  package  path  help
 
-`verdict` is `candidate`, `listed` (already in Mole's alias tables) or
+`verdict` is `candidate`, `listed` (already in Vole's alias tables) or
 `reject`. A candidate is only a proposal: `name` is a display name, so every
 candidate is reviewed by hand before it goes into mole_app_xdg_ninja_paths in
 lib/uninstall/inventory.sh. The review also drops what this script cannot
@@ -90,7 +90,7 @@ def load_names(path):
 
 
 def listed_pairs():
-    """(package, home-relative path) pairs already in Mole's alias tables."""
+    """(package, home-relative path) pairs already in Vole's alias tables."""
     pairs = set()
     try:
         with open(INVENTORY, encoding="utf-8") as f:

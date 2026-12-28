@@ -12,15 +12,80 @@ mole_refuse_root
 
 DRY_RUN=false
 WHITELIST_MODE=false
+# --list-rules, for the desktop app's keep-list editor: the names a keep list
+# can hold, one per line, and nothing else. Not in --help.
+LIST_RULES=false
 GPU_SHADERS=false
-for arg in "$@"; do
+# --skip fills SKIP_KEYS and --only fills ONLY_KEYS (lib/clean/whitelist.sh),
+# for this run only. Both can only narrow what clean does. The desktop app
+# passes the rows the user ticked as --only, so a row its review never showed
+# is never cleaned.
+# Trash entries trashed at or after this time (seconds since 1970) stay.
+TRASH_BEFORE=""
+# --save-list and --only-listed tie a real run to a preview: the dry run writes
+# every path it offers to a file, and the real run leaves alone what is not in
+# that file, such as a folder an app made in between. Rows a tool cleans itself
+# (uv, go, flatpak, the System section) have no list: the tool decides.
+SAVE_LIST=""
+LISTED_FILE=""
+declare -A LISTED=()
+
+# 0 when a --skip or --only value can be a rule name. An option in its place
+# ("--skip --dry-run") must not be swallowed: that run would clean for real.
+rule_name_arg_ok() {
+    [[ $# -gt 0 && -n "$1" && "$1" != /* && "$1" != "~"* && "$1" != \#* && "$1" != -* && "$1" != *$'\n'* ]]
+}
+
+while [[ $# -gt 0 ]]; do
+    arg="$1"
+    shift
     case "$arg" in
         --dry-run | -n) DRY_RUN=true ;;
         --whitelist) WHITELIST_MODE=true ;;
+        --list-rules) LIST_RULES=true ;;
         --gpu-shaders) GPU_SHADERS=true ;;
         --debug) export MO_DEBUG=1 ;;
+        --skip)
+            if ! rule_name_arg_ok "$@"; then
+                echo "--skip needs a rule name as clean prints it, such as \"Thumbnails\"." >&2
+                exit 1
+            fi
+            SKIP_KEYS+=("$1")
+            shift
+            ;;
+        --only)
+            if ! rule_name_arg_ok "$@"; then
+                echo "--only needs a rule name as clean prints it, such as \"Thumbnails\"." >&2
+                exit 1
+            fi
+            ONLY_KEYS+=("$1")
+            shift
+            ;;
+        --trash-before)
+            if [[ $# -eq 0 || ! "$1" =~ ^[0-9]{1,15}$ ]]; then
+                echo "--trash-before needs a time in seconds since 1970." >&2
+                exit 1
+            fi
+            TRASH_BEFORE=$((10#$1))
+            shift
+            ;;
+        --save-list | --only-listed)
+            if [[ $# -eq 0 || ! -f "$1" || -L "$1" || ! -O "$1" || ! -r "$1" || ! -w "$1" ]]; then
+                echo "$arg needs a file of your own that exists." >&2
+                exit 1
+            fi
+            if [[ "$arg" == --save-list ]]; then SAVE_LIST="$1"; else LISTED_FILE="$1"; fi
+            shift
+            ;;
+        --porcelain)
+            if [[ $# -eq 0 ]] || ! mole_porcelain_open "$1"; then
+                echo "--porcelain needs an open file descriptor number." >&2
+                exit 1
+            fi
+            shift
+            ;;
         -h | --help)
-            echo "Usage: mo clean [OPTIONS]"
+            echo "Usage: vole clean [OPTIONS]"
             echo ""
             echo "Remove caches that apps rebuild by themselves, empty the Trash, and trim"
             echo "old package files and journal logs through pacman's, apt's and systemd's own tools."
@@ -29,50 +94,292 @@ for arg in "$@"; do
             echo "  --dry-run, -n     Preview cleanup without making changes"
             echo "  --whitelist       Choose what clean keeps"
             echo "  --gpu-shaders     Also clean GPU shader caches (games compile them again on next launch)"
+            echo "                    Naming one of them with --only does the same for that one"
+            echo "  --skip NAME       Leave one rule alone in this run (repeatable)"
+            echo "  --only NAME       Clean this rule and nothing else (repeatable)"
+            echo "  --trash-before T  Keep what was trashed at or after T (seconds since 1970)"
+            echo "  --save-list FILE  With --dry-run: write the paths the preview offers to this file"
+            echo "  --only-listed FILE  Remove only paths that are in such a file"
+            echo "  --porcelain FD    Also write machine-readable records to this open descriptor"
             echo "  --debug           Show detailed operation logs"
             echo "  -h, --help        Show this help message"
             exit 0
             ;;
         *)
             echo "Unknown option: $arg" >&2
-            echo "Use 'mo clean --help' for supported options." >&2
+            echo "Use 'vole clean --help' for supported options." >&2
             exit 1
             ;;
     esac
 done
 export DRY_RUN
+if [[ -n "$SAVE_LIST" ]]; then
+    if [[ "$DRY_RUN" != true ]]; then
+        echo "--save-list goes with --dry-run." >&2
+        exit 1
+    fi
+    : > "$SAVE_LIST"
+fi
+if [[ -n "$LISTED_FILE" ]]; then
+    while IFS= read -r -d '' arg; do LISTED["x$arg"]=1; done < "$LISTED_FILE"
+fi
+
+# Adds paths a dry run offers to the list. One that could not be written is
+# missing there, so the real run keeps it.
+save_list() {
+    [[ -n "$SAVE_LIST" && $# -gt 0 ]] || return 0
+    printf '%s\0' "$@" 2> /dev/null >> "$SAVE_LIST" || true
+}
+
+# Leaves in ELIGIBLE only what the preview listed, and counts the others in
+# UNLISTED.
+UNLISTED=0
+keep_listed() {
+    local path
+    local -a listed=()
+    UNLISTED=0
+    [[ -n "$LISTED_FILE" ]] || return 0
+    for path in ${ELIGIBLE[@]+"${ELIGIBLE[@]}"}; do
+        if [[ -n "${LISTED["x$path"]:-}" ]]; then listed+=("$path"); else UNLISTED=$((UNLISTED + 1)); fi
+    done
+    ELIGIBLE=(${listed[@]+"${listed[@]}"})
+}
+unlisted_note() { printf '%s · left alone, %s not in the scan' "$1" "$(mole_count_label "$UNLISTED" "item was" "items were")"; }
 
 TOTAL_KB=0
 TOTAL_ITEMS=0
+FAILED_ITEMS=0
+FAILED_KB=0
 SYSTEM_READY=false
 
-trap 'stop_inline_spinner; show_cursor; mole_sudo_end; echo ""; exit 130' INT TERM
+# The row whose files are being removed, from the first removal until its
+# result is counted: its label, the paths the run set out to remove, their
+# sizes ("<kb><TAB><path>") and how much of those is shared with files outside.
+CLEANING_LABEL=""
+CLEANING_PATHS=()
+CLEANING_ROWS=()
+CLEANING_SHARED_KB=0
+# The row a tool is cleaning by itself, while its command runs: label, folder,
+# command, how to measure what it frees, and that size before ("" when it is
+# not known or not counted).
+CLEANING_TOOL=()
+# True once a real run has reached the rows. DRY_RUN cannot tell: sizing sets
+# it for a moment in a real run too (find_eligible).
+CLEANING_STARTED=false
 
+# tool_kb free|size|journal <folder>
+tool_kb() {
+    case "$1" in
+        free) get_free_space_kb "$2" ;;
+        size) mole_path_kb "$2" ;;
+        journal) journal_usage_kb ;;
+    esac
+}
+
+# The run was stopped while a tool ran: nobody knows how far it got, but what
+# it freed can be measured. The counterpart of the log row and the counts that
+# follow a tool's normal end.
+tool_interrupted() {
+    local label="${CLEANING_TOOL[0]}" dir="${CLEANING_TOOL[1]}" how="${CLEANING_TOOL[3]}" before="${CLEANING_TOOL[4]}" after
+    log_operation clean FAILED "$dir" "${CLEANING_TOOL[2]}, interrupted"
+    [[ -n "$G_LABEL" ]] || group_begin "$label"
+    after=$(tool_kb "$how" "$dir") || after=""
+    [[ "$before" =~ ^[0-9]+$ && "$after" =~ ^[0-9]+$ ]] || return 0
+    [[ "$how" == free ]] && after=$((2 * before - after))
+    ((before > after)) || return 0
+    G_KB=$((G_KB + before - after))
+    G_COUNT=$((G_COUNT + 1))
+}
+
+# The run is being stopped: what a removal had begun is logged, so vole
+# history shows it, and the row in progress is reported with what has gone.
+# A real run that had begun to remove something ends in a summary here too.
+clean_interrupted() {
+    trap '' INT TERM HUP PIPE
+    # The terminal may be gone (HUP): a line that cannot be written must not
+    # stop the rest.
+    set +e
+    stop_inline_spinner
+    show_cursor
+    mole_log_interrupted clean
+    echo "" 2> /dev/null
+    [[ "$CLEANING_STARTED" != true ]] || report_interrupted 2> /dev/null
+    mole_sudo_end
+    exit 130
+}
+trap clean_interrupted INT TERM HUP
+
+report_interrupted() {
+    local DRY_RUN=false label path row note="" what="" kb=0 left=0
+    local -a infos=()
+    # G_* hold what earlier folders of the same row gave, and are empty for
+    # the Trash, which is no group.
+    if [[ -z "$G_LABEL" ]]; then group_begin ""; fi
+    [[ ${#CLEANING_TOOL[@]} -eq 0 ]] || tool_interrupted
+    label="${CLEANING_LABEL:-$G_LABEL}"
+    if [[ -n "$CLEANING_LABEL" ]]; then
+        for path in "${CLEANING_PATHS[@]}"; do
+            if [[ -e "$path" || -L "$path" ]]; then
+                left=$((left + 1))
+                continue
+            fi
+            G_COUNT=$((G_COUNT + 1))
+            [[ -n "$REMOVE_INFO" ]] || continue
+            path="$REMOVE_INFO/${path##*/}.trashinfo"
+            [[ ! -f "$path" ]] || infos+=("$path")
+        done
+        for row in ${CLEANING_ROWS[@]+"${CLEANING_ROWS[@]}"}; do
+            path="${row#*$'\t'}"
+            [[ -e "$path" || -L "$path" ]] || kb=$((kb + ${row%%$'\t'*}))
+        done
+        # Which of the removed files were shared cannot be told any more, so
+        # all that was is taken off: never more than was really freed.
+        G_KB=$((G_KB + (kb > CLEANING_SHARED_KB ? kb - CLEANING_SHARED_KB : 0)))
+        ((CLEANING_SHARED_KB == 0)) || G_SHARED=true
+        # Entries that are gone can never be restored: no later run would
+        # look at the records they leave behind.
+        [[ ${#infos[@]} -eq 0 ]] || clean_batch "$REMOVE_INFO" "Trash info" "${infos[@]}"
+    fi
+    if [[ -n "$label" ]] && [[ -n "$CLEANING_LABEL" || ${#CLEANING_TOOL[@]} -gt 0 || $G_COUNT -gt 0 || $G_KB -gt 0 || $G_FAILED -gt 0 ]]; then
+        if ((G_COUNT > 0 || G_KB > 0)); then
+            [[ "$G_SHARED" != true ]] || note="$SHARED_NOTE"
+            add_total "$G_KB" "$G_COUNT"
+            report_line "$label" "$G_KB" "$G_COUNT" "$note"
+        fi
+        ((G_FAILED == 0)) || fail_items "$label" "$G_FAILED" "$G_LEFT_KB"
+        # Nothing went wrong, so this adds no failed item to the summary.
+        if ((left > 0)) || [[ -n "$G_LABEL" ]]; then
+            fail_line "$label · stopped before it was finished" 0 0
+        fi
+    elif ((TOTAL_KB == 0 && TOTAL_ITEMS == 0 && FAILED_ITEMS == 0)); then
+        return 0
+    fi
+    ((TOTAL_ITEMS == 0)) || what=" · $(mole_count_label "$TOTAL_ITEMS" item)"
+    ((TOTAL_ITEMS == 0)) || mole_forget_analyzer_sizes
+    mole_porcelain summary real "$TOTAL_KB" "$TOTAL_ITEMS" "$(get_free_space_kb "$HOME")" "$FAILED_ITEMS" "$FAILED_KB"
+    print_summary_block "Cleanup stopped" "Removed so far: $(colorize_human_size "$(bytes_to_human_kb "$TOTAL_KB")")$what"
+}
+
+# The name the whitelist, --skip and --only know a reported row by: the rule
+# label, except for the sudo rows, which are reported with what they remove.
+# apt's row sets PORCELAIN_KEY, since a machine with paccache as well has two.
+PORCELAIN_KEY=""
+porcelain_key() {
+    local key="$PORCELAIN_KEY"
+    [[ -n "$key" ]] || mole_rule_key_into key "$1"
+    printf '%s' "$key"
+}
+
+# "sudo" while the rows of the sudo step are reported, so a front end knows
+# which rows need the password; empty otherwise.
+PORCELAIN_NEEDS=""
+
+# A skip line as a record: note <state> <key> <label> <text> <needs>. The state
+# is read off the wording in this one place, which tests/clean.bats pins:
+#   action     the run would do something that has no size (a tool's own prune)
+#   running    the owner runs      unknown   a probe could not tell
+#   whitelist  kept by the whitelist or --skip    sudo  left for lack of sudo
+#   failed     something was not removed, a tool's own command failed, or the
+#              run was stopped in the middle of the row
+#   info       anything else
+# A failed note can follow an item of the same key: the row was cleaned in part.
+porcelain_note() {
+    [[ -n "$MOLE_PORCELAIN_FD" ]] || return 0
+    local text="$1" label state=info
+    label="${text%% · *}"
+    [[ "$label" != "$text" ]] || label=""
+    case "$text" in
+        *" · "*"could not be removed"* | *" · "*" failed" | *" · stopped before it was finished") state=failed ;;
+        *" · would run "* | *" · journal uses "*) state=action ;;
+        *" · would skip (whitelist)" | *" · skipped (whitelist)") state=whitelist ;;
+        *" · would skip (not selected)" | *" · skipped (not selected)") state=whitelist ;;
+        *" · skipped while "*) state=running ;;
+        *" · skipped (process state unknown)") state=unknown ;;
+        *" · skipped without sudo") state=sudo ;;
+    esac
+    mole_porcelain note "$state" "$(porcelain_key "$label")" "$label" "$text" "$PORCELAIN_NEEDS"
+}
+
+# Lines are printed with printf, never echo -e: they can hold folder names,
+# and a backslash sequence in one must not reach the terminal as a command.
 report_line() {
     local label="$1" kb="$2" count="$3" note="${4:-}"
     local size count_note=""
     stop_section_spinner
+    mole_porcelain item "$(porcelain_key "$label")" "$label" "$kb" "$count" "$note" "$PORCELAIN_NEEDS"
     size=$(bytes_to_human_kb "$kb")
     [[ "$count" -gt 1 ]] && count_note="$(mole_count_label "$count" item), "
     if [[ "$DRY_RUN" == "true" ]]; then
-        echo -e "  ${YELLOW}${ICON_DRY_RUN}${NC} $label · ${count_note}$(colorize_human_size "$size")${note} ${YELLOW}dry${NC}"
+        printf '  %s%s%s %s · %s%s%s %sdry%s\n' "$YELLOW" "$ICON_DRY_RUN" "$NC" "$label" "$count_note" \
+            "$(colorize_human_size "$size")" "$note" "$YELLOW" "$NC"
     else
-        echo -e "  ${GREEN}${ICON_SUCCESS}${NC} $label · ${count_note}$(colorize_human_size "$size")${note}"
+        printf '  %s%s%s %s · %s%s%s\n' "$GREEN" "$ICON_SUCCESS" "$NC" "$label" "$count_note" \
+            "$(colorize_human_size "$size")" "$note"
     fi
     note_activity
 }
 
 skip_line() {
     stop_section_spinner
-    echo -e "  ${GRAY}${ICON_EMPTY} $1${NC}"
+    porcelain_note "$1"
+    printf '  %s%s %s%s\n' "$GRAY" "$ICON_EMPTY" "$1" "$NC"
     note_activity
+}
+
+# Something that should have gone and did not: fail_line <text> <items> <kb>.
+fail_line() {
+    stop_section_spinner
+    porcelain_note "$1"
+    printf '  %s%s%s %s\n' "$YELLOW" "$ICON_ERROR" "$NC" "$1"
+    FAILED_ITEMS=$((FAILED_ITEMS + ${2:-1}))
+    FAILED_KB=$((FAILED_KB + ${3:-0}))
+    note_activity
+}
+
+# fail_line for files of a rule: "npm cache · 2 items could not be removed, 3.0MB left".
+fail_items() {
+    local label="$1" count="$2" kb="$3" left=""
+    ((kb == 0)) || left=", $(bytes_to_human_kb "$kb") left"
+    fail_line "$label · $(mole_count_label "$count" item) could not be removed$left" "$count" "$kb"
 }
 
 # Something Mole leaves for the user, with the command that would act on it.
 review_line() {
     stop_section_spinner
-    echo -e "  ${YELLOW}${ICON_REVIEW}${NC} $1"
+    mole_porcelain review "$1"
+    printf '  %s%s%s %s\n' "$YELLOW" "$ICON_REVIEW" "$NC" "$1"
     note_activity
+}
+
+# Work on one row starts, for "Checking pip cache" in a front end.
+CHECKED_LABEL=""
+check_begins() {
+    [[ "$1" != "$CHECKED_LABEL" ]] || return 0
+    CHECKED_LABEL="$1"
+    mole_porcelain check "$1"
+}
+
+# Paths of the row being previewed, "<kb><TAB><path>" each, for the front end's
+# list of what a row would remove. Collected in a dry run with --porcelain only.
+G_PATHS=()
+listing_paths() { [[ "$DRY_RUN" == "true" && -n "$MOLE_PORCELAIN_FD" ]]; }
+# Writes them after the row's item, the largest 50 first, and how many more
+# there are.
+flush_paths() {
+    local key row path shown=0 total=${#G_PATHS[@]}
+    ((total > 0)) || return 0
+    local -a rows=("${G_PATHS[@]}")
+    G_PATHS=()
+    listing_paths || return 0
+    key=$(porcelain_key "$1")
+    ((total == 1)) || mapfile -d '' -t rows < <(printf '%s\0' "${rows[@]}" | LC_ALL=C sort -z -t $'\t' -k1,1 -rn)
+    for row in ${rows[@]+"${rows[@]}"}; do
+        ((shown < 50)) || break
+        mole_escape_log_value_into path "$(mole_display_path "${row#*$'\t'}")"
+        mole_porcelain path "$key" "$path" "${row%%$'\t'*}"
+        shown=$((shown + 1))
+    done
+    ((total <= shown)) || mole_porcelain more "$key" "$((total - shown))"
 }
 
 add_total() {
@@ -83,15 +390,30 @@ add_total() {
 # Python services need not hold the pip cache. Check interpreter arguments
 # as separate tokens, including virtualenv launchers and python -m pip.
 pip_python_running() {
-    local pids pid arg rc=1
+    local pids pid arg stat tries rc=1
     local -a args=()
-    pids=$(pgrep -x -u "$(id -u)" -- 'python([0-9]+([.][0-9]+)?)?|pip[0-9]+[.][0-9]+' 2>/dev/null) || {
+    pids=$(pgrep -x -u "$(id -u)" -- 'python([0-9]+([.][0-9]+)?)?|pip[0-9]+[.][0-9]+' 2> /dev/null) || {
         [[ $? -eq 1 ]] && return 1
         return 2
     }
-    while IFS= read -r pid; do
+    # Words, not a here-string: see mole_versions_probe.
+    for pid in $pids; do
         [[ "$pid" =~ ^[0-9]+$ ]] || return 2
-        if ! mapfile -d '' -t args 2>/dev/null < "$_MOLE_PROC_ROOT/$pid/cmdline" || ((${#args[@]} == 0)); then
+        args=()
+        for tries in 1 2 3 4; do
+            mapfile -d '' -t args 2> /dev/null < "$_MOLE_PROC_ROOT/$pid/cmdline" || args=()
+            ((${#args[@]} == 0)) || break
+            # Ended since the listing, or ended and not yet collected by its
+            # parent (a zombie, common on a desktop): neither uses the cache.
+            # One that is just ending has no arguments any more but is not
+            # marked as ended yet, so it is asked again.
+            [[ -d "$_MOLE_PROC_ROOT/$pid" ]] || continue 2
+            stat=""
+            read -r stat 2> /dev/null < "$_MOLE_PROC_ROOT/$pid/stat" || true
+            [[ "${stat##*) }" != [ZX]" "* ]] || continue 2
+            ((tries == 4)) || sleep 0.05
+        done
+        if ((${#args[@]} == 0)); then
             rc=2
             continue
         fi
@@ -99,15 +421,17 @@ pip_python_running() {
             [[ "${arg##*/}" =~ ^pip([0-9]+([.][0-9]+)?)?$ || "$arg" == -mpip ]] && return 0
             [[ "$arg" == -c ]] && rc=2
         done
-    done <<< "$pids"
+    done
     return "$rc"
 }
 
 whitelist_note() {
+    local why=whitelist
+    if mole_rule_skipped "$1" || mole_rule_not_chosen "$1"; then why="not selected"; fi
     if [[ "$DRY_RUN" == "true" ]]; then
-        printf '%s · would skip (whitelist)' "$1"
+        printf '%s · would skip (%s)' "$1" "$why"
     else
-        printf '%s · skipped (whitelist)' "$1"
+        printf '%s · skipped (%s)' "$1" "$why"
     fi
 }
 
@@ -115,14 +439,18 @@ whitelist_note() {
 # Reuse a preview snapshot only. A real cleanup needs a fresh check.
 CLEAN_NODE_STATE=""
 clean_node_executable() {
-    local exes line rc=1
-    exes=$(mole_running_exes) || return 2
-    while IFS= read -r line; do
+    local line rc=1
+    local -a exes=()
+    mapfile -t exes < <(mole_running_exes) || return 2
+    wait "$!" || return 2
+    for line in ${exes[@]+"${exes[@]}"}; do
         case "$line" in
             comm:*) rc=2 ;;
-            */node) return 0 ;;
+            # Distributions that ship several versions name them node-22
+            # (Fedora), node22 (openSUSE) or nodejs.
+            */node | */node[0-9]* | */node-[0-9]* | */nodejs | */nodejs[0-9]*) return 0 ;;
         esac
-    done <<< "$exes"
+    done
     return "$rc"
 }
 
@@ -226,22 +554,53 @@ G_LABEL=""
 G_KB=0
 G_COUNT=0
 G_NOTE=""
+G_SHARED=false
+G_FAILED=0
+G_LEFT_KB=0
+G_FAIL_TEXT=""
+G_REFUSED=0
+G_UNLISTED=0
 group_begin() {
     G_LABEL="$1"
     G_KB=0
     G_COUNT=0
     G_NOTE=""
+    G_SHARED=false
+    G_FAILED=0
+    G_LEFT_KB=0
+    G_FAIL_TEXT=""
+    G_REFUSED=0
+    G_UNLISTED=0
+    G_PATHS=()
 }
 group_note() { [[ -n "$G_NOTE" ]] || G_NOTE="$1"; }
+SHARED_NOTE=" ${GRAY}(shared with projects, frees less)${NC}"
+# What a reported row says about the entries beside it that Vole may not touch.
+left_alone_note() {
+    (($1 == 0)) || printf '%s' " ${GRAY}($(mole_count_label "$1" item) left alone, mounted or not yours)${NC}"
+    ((${2:-0} == 0)) || printf '%s' " ${GRAY}($(mole_count_label "$2" item) kept, not in the scan)${NC}"
+}
 group_flush() {
     [[ -n "$G_LABEL" ]] || return 0
-    if ((G_COUNT > 0 && G_KB > 0)); then
-        report_line "$G_LABEL" "$G_KB" "$G_COUNT"
+    # From here on the row is this function's: an interrupt finds it either
+    # open or counted, never both.
+    local label="$G_LABEL"
+    G_LABEL=""
+    # A row is reported even when all it freed came out of items that are
+    # still there in part.
+    if ((G_KB > 0)) || { ((G_COUNT > 0)) && [[ "$G_SHARED" == true ]]; }; then
+        local note=""
         add_total "$G_KB" "$G_COUNT"
-    elif [[ -n "$G_NOTE" ]]; then
+        [[ "$G_SHARED" == true ]] && note="$SHARED_NOTE"
+        note+=$(left_alone_note "$G_REFUSED" "$G_UNLISTED")
+        report_line "$label" "$G_KB" "$G_COUNT" "$note"
+        flush_paths "$label"
+    elif [[ -n "$G_NOTE" ]] && ((G_FAILED == 0)) && [[ -z "$G_FAIL_TEXT" ]]; then
         skip_line "$G_NOTE"
     fi
-    G_LABEL=""
+    ((G_FAILED == 0)) || fail_items "$label" "$G_FAILED" "$G_LEFT_KB"
+    [[ -z "$G_FAIL_TEXT" ]] || fail_line "$G_FAIL_TEXT"
+    G_PATHS=()
     return 0
 }
 
@@ -251,37 +610,132 @@ group_flush() {
 # du exit nonzero; its total line still holds the others, so the total row
 # decides, not the exit status. Fails when du prints no total (an
 # implementation without -c or --files0-from), so the caller can fall back.
-mole_paths_kb() {
-    local output total_line kb
+# Sets MEASURED_DU, and MEASURED_ROWS to "<kb><TAB><path>" per path.
+MEASURED_DU=0
+MEASURED_ROWS=()
+measure_batch() {
+    local last kb
+    MEASURED_DU=0
     # mole_c fixes the locale, so the marker of -c's final row is "total".
-    output=$(printf '%s\0' "$@" | mole_c du -skxc --files0-from=- 2> /dev/null) || true
-    total_line="${output##*$'\n'}"
-    [[ "$total_line" == *$'\t'total ]] || return 1
-    kb="${total_line%$'\t'total}"
+    mapfile -d '' -t MEASURED_ROWS < <(printf '%s\0' "$@" | mole_c du -skxc0 --files0-from=- 2> /dev/null || true)
+    ((${#MEASURED_ROWS[@]} > 0)) || return 1
+    last="${MEASURED_ROWS[-1]%$'\n'}"
+    unset 'MEASURED_ROWS[-1]'
+    [[ "$last" == *$'\t'total ]] || return 1
+    kb="${last%$'\t'total}"
     [[ "$kb" =~ ^[0-9]+$ ]] || return 1
+    MEASURED_DU="$kb"
+}
+mole_paths_kb() {
+    measure_batch "$@" || return 1
+    printf '%s\n' "$MEASURED_DU"
+}
+
+# KB inside these paths that removing them does not free, because the same file
+# has another name outside them: Bun links its cached packages into
+# node_modules, and a trashed project can hold such links too. xargs may split
+# the list; the sums are made over all of it.
+shared_outside_kb() {
+    local kb
+    # shellcheck disable=SC2016  # The inner shell expands "$@".
+    kb=$(printf '%s\0' "$@" |
+        xargs -0 sh -c 'exec find "$@" -xdev -type f -links +1 -printf "%D:%i %n %b\n"' _ 2> /dev/null |
+        LC_ALL=C awk '{ seen[$1]++; links[$1] = $2; blocks[$1] = $3 }
+            END { for (i in seen) if (seen[i] < links[i]) kb += blocks[i] / 2; printf "%d\n", kb }') || true
+    [[ "$kb" =~ ^[0-9]+$ ]] || kb=0
     printf '%s\n' "$kb"
 }
 
-# Keep the old per-path measurement when the batch walk fails.
-# Separate du runs can count one shared hardlink twice.
-mole_rule_paths_kb() {
-    local kb=0 child
-    if kb=$(mole_paths_kb "$@"); then
-        printf '%s\n' "$kb"
-        return 0
+# Measures paths: MEASURED_DU is what they take, MEASURED_KB what removing
+# them frees, MEASURED_ROWS their sizes one by one.
+MEASURED_KB=0
+measure_paths() {
+    local child kb shared
+    if ! measure_batch "$@"; then
+        # Separate du runs can count one shared hardlink twice.
+        debug_log "Batch size measurement failed; falling back to per-path measurement"
+        MEASURED_DU=0
+        MEASURED_ROWS=()
+        for child in "$@"; do
+            kb=$(mole_path_kb "$child")
+            MEASURED_DU=$((MEASURED_DU + kb))
+            MEASURED_ROWS+=("$kb"$'\t'"$child")
+        done
     fi
-    debug_log "Batch size measurement failed; falling back to per-path measurement"
-    kb=0
-    for child in "$@"; do
-        kb=$((kb + $(mole_path_kb "$child")))
-    done
-    printf '%s\n' "$kb"
+    shared=$(shared_outside_kb "$@")
+    MEASURED_KB=$((MEASURED_DU > shared ? MEASURED_DU - shared : 0))
+}
+mole_rule_paths_kb() {
+    measure_paths "$@"
+    printf '%s\n' "$MEASURED_KB"
 }
 
-# Clean one rule into the current group. Only children mole_remove_cache would
-# accept are sized and counted, in a dry run as in a real one.
+# mole_remove_cache_batch over any number of paths, 200 of one folder at a
+# time: clean_batch <root> <detail> <path>... Sets BATCH_DONE to the paths that
+# went (in a dry run: that would go) and BATCH_LEFT to those still there; one
+# that disappeared by itself is in neither.
+CLEAN_BATCH_SIZE=200
+BATCH_DONE=()
+BATCH_LEFT=()
+clean_batch() {
+    local root="$1" detail="$2" dir i=0 j
+    shift 2
+    local -a paths=("$@") chunk=()
+    BATCH_DONE=()
+    BATCH_LEFT=()
+    while ((i < ${#paths[@]})); do
+        dir="${paths[i]%/*}"
+        chunk=()
+        while ((i < ${#paths[@]} && ${#chunk[@]} < CLEAN_BATCH_SIZE)) && [[ "${paths[i]%/*}" == "$dir" ]]; do
+            chunk+=("${paths[i]}")
+            i=$((i + 1))
+        done
+        mole_remove_cache_batch "$root" clean "$detail" "${chunk[@]}" || true
+        for j in "${!chunk[@]}"; do
+            if [[ "${MOLE_BATCH_RESULT[j]:-refused}" == removed ]]; then
+                BATCH_DONE+=("${chunk[j]}")
+            elif [[ -e "${chunk[j]}" || -L "${chunk[j]}" ]]; then
+                BATCH_LEFT+=("${chunk[j]}")
+            fi
+        done
+    done
+}
+
+# How far a long removal is, for the spinner and the front end:
+# progress <key> <done> <total>.
+removal_progress() {
+    local label="$1" done="$2" total="$3"
+    ((total > CLEAN_BATCH_SIZE)) || return 0
+    mole_porcelain progress "$(porcelain_key "$label")" "$done" "$total"
+    start_section_spinner "Cleaning $label, $done of $total..."
+}
+
+# Sizes only the children the removal would accept, in a dry run as in a real
+# one: ELIGIBLE holds them, REFUSED counts the others.
+ELIGIBLE=()
+REFUSED=0
+find_eligible() {
+    local root="$1" DRY_RUN=true
+    shift
+    clean_batch "$root" "" "$@"
+    ELIGIBLE=(${BATCH_DONE[@]+"${BATCH_DONE[@]}"})
+    REFUSED=${#BATCH_LEFT[@]}
+}
+
+# Why nothing of a rule is offered although its folder holds something.
+refused_note() {
+    local label="$1" root="$2"
+    if mole_cache_root_mounted "$root"; then
+        printf '%s · mounted from elsewhere, left alone' "$label"
+    else
+        printf '%s · left alone, %s mounted or not yours' "$label" "$(mole_count_label "$REFUSED" "item is" "items are")"
+    fi
+}
+
+# Clean one rule into the current group.
 clean_rule_collect() {
     local label="$1" root="$2" owners="$3" selector="${4:-}"
+    mole_rule_not_chosen "$label" && return 0
     if [[ "$selector" == tool:uv ]]; then
         clean_uv_cache "$label" "$root" "$owners"
         return 0
@@ -291,7 +745,8 @@ clean_rule_collect() {
         return 0
     fi
     [[ -n "$root" && -d "$root" && ! -L "$root" ]] || return 0
-    local -a children=() eligible=()
+    check_begins "$label"
+    local -a children=() candidates=()
     local child
     # Old agent versions whose running one cannot be told: said once, kept.
     if [[ "$selector" == versions:* ]] && ! mole_versions_probe "${selector#versions:}"; then
@@ -310,25 +765,39 @@ clean_rule_collect() {
         return 0
     fi
 
-    # One mount snapshot for this sizing pass; mole_remove_cache reads the
-    # table again right before rm.
-    local _MOLE_MOUNT_SNAP_ROOT="" _MOLE_MOUNT_SNAP_PHYS="" _MOLE_MOUNT_SNAP_LIST=""
-    mole_mount_snapshot "$root" || true
-    local kb=0 kept=0
+    # Only the keep-list entries that can match in this folder: a long list is
+    # not compared with every file.
+    mole_whitelist_near "$root"
+    local -a MOLE_WHITELIST_PATTERNS=(${MOLE_WHITELIST_NEAR[@]+"${MOLE_WHITELIST_NEAR[@]}"})
     for child in "${children[@]}"; do
-        if mole_whitelist_keeps_child "$child"; then
-            kept=$((kept + 1))
-            continue
-        fi
-        mole_cache_child_ok "$child" "$root" || continue
-        eligible+=("$child")
+        mole_whitelist_keeps_child "$child" || candidates+=("$child")
     done
-    if [[ ${#eligible[@]} -eq 0 ]]; then
-        ((kept > 0)) && group_note "$(whitelist_note "$label")"
+    if [[ ${#candidates[@]} -eq 0 ]]; then
+        group_note "$(whitelist_note "$label")"
         return 0
     fi
-    kb=$(mole_rule_paths_kb "${eligible[@]}")
-    ((kb >= 8)) || return 0
+    find_eligible "$root" "${candidates[@]}"
+    G_REFUSED=$((G_REFUSED + REFUSED))
+    keep_listed
+    G_UNLISTED=$((G_UNLISTED + UNLISTED))
+    if [[ ${#ELIGIBLE[@]} -eq 0 ]]; then
+        if ((UNLISTED > 0)); then
+            group_note "$(unlisted_note "$label")"
+        elif ((${#candidates[@]} < ${#children[@]})); then
+            group_note "$(whitelist_note "$label")"
+        elif ((REFUSED > 0)); then
+            group_note "$(refused_note "$label" "$root")"
+        fi
+        return 0
+    fi
+    local -a eligible=("${ELIGIBLE[@]}")
+    measure_paths "${eligible[@]}"
+    # What the row takes decides whether it is offered, not what it frees.
+    ((MEASURED_DU >= 8)) || return 0
+    local kb=$MEASURED_KB
+    local shared=false
+    ((MEASURED_KB == MEASURED_DU)) || shared=true
+    local -a rows=(${MEASURED_ROWS[@]+"${MEASURED_ROWS[@]}"})
 
     # An owner that runs, or a probe that cannot tell, skips the rule.
     local rc=0
@@ -341,28 +810,59 @@ clean_rule_collect() {
         return 0
     fi
 
+    [[ "$shared" == true ]] && G_SHARED=true
     if [[ "$DRY_RUN" == "true" ]]; then
         G_KB=$((G_KB + kb))
         G_COUNT=$((G_COUNT + ${#eligible[@]}))
+        save_list "${eligible[@]}"
+        listing_paths && G_PATHS+=(${rows[@]+"${rows[@]}"})
         return 0
     fi
-    local removed=0 failed=0 left=0
-    local -a failed_paths=()
-    for child in "${eligible[@]}"; do
-        if mole_remove_cache "$child" "$root" clean "$label"; then
-            removed=$((removed + 1))
-        else
-            failed=$((failed + 1))
-            failed_paths+=("$child")
-        fi
-    done
-    if ((failed > 0)); then
-        left=$(mole_rule_paths_kb "${failed_paths[@]}")
+    remove_paths "$label" "$root" "${eligible[@]}"
+    local left=0
+    if ((${#REMOVE_LEFT[@]} > 0)); then
+        measure_paths "${REMOVE_LEFT[@]}"
+        left=$MEASURED_KB
+        G_FAILED=$((G_FAILED + ${#REMOVE_LEFT[@]}))
+        G_LEFT_KB=$((G_LEFT_KB + left))
     fi
-    G_KB=$((G_KB + (kb > left ? kb - left : 0)))
-    G_COUNT=$((G_COUNT + removed))
-    ((failed > 0)) && debug_log "$label: $failed item(s) not removed"
+    # One command, so an interrupt never counts the removed files twice.
+    G_KB=$((G_KB + (kb > left ? kb - left : 0))) G_COUNT=$((G_COUNT + REMOVE_COUNT)) CLEANING_LABEL=""
     return 0
+}
+
+# Removes the paths of one row in chunks: remove_paths <label> <root> <path>...
+# Sets REMOVE_COUNT and REMOVE_LEFT. With REMOVE_INFO set to the Trash's info
+# folder, the restore record of an entry goes right after the chunk that
+# removed the entry, never before it. Runs right after measure_paths of the
+# same paths; the caller empties CLEANING_LABEL when it has counted the result.
+REMOVE_COUNT=0
+REMOVE_LEFT=()
+REMOVE_INFO=""
+remove_paths() {
+    local label="$1" root="$2" i path
+    shift 2
+    local -a paths=("$@") infos=()
+    REMOVE_COUNT=0
+    REMOVE_LEFT=()
+    CLEANING_PATHS=("${paths[@]}")
+    CLEANING_ROWS=(${MEASURED_ROWS[@]+"${MEASURED_ROWS[@]}"})
+    CLEANING_SHARED_KB=$((MEASURED_DU - MEASURED_KB))
+    CLEANING_LABEL="$label"
+    for ((i = 0; i < ${#paths[@]}; i += CLEAN_BATCH_SIZE)); do
+        clean_batch "$root" "$label" "${paths[@]:i:CLEAN_BATCH_SIZE}"
+        REMOVE_COUNT=$((REMOVE_COUNT + ${#BATCH_DONE[@]}))
+        REMOVE_LEFT+=(${BATCH_LEFT[@]+"${BATCH_LEFT[@]}"})
+        if [[ -n "$REMOVE_INFO" ]]; then
+            infos=()
+            for path in ${BATCH_DONE[@]+"${BATCH_DONE[@]}"}; do
+                path="$REMOVE_INFO/${path##*/}.trashinfo"
+                [[ ! -f "$path" ]] || infos+=("$path")
+            done
+            clean_batch "$REMOVE_INFO" "Trash info" ${infos[@]+"${infos[@]}"}
+        fi
+        removal_progress "$label" "$((i + CLEAN_BATCH_SIZE < ${#paths[@]} ? i + CLEAN_BATCH_SIZE : ${#paths[@]}))" "${#paths[@]}"
+    done
 }
 
 # One rule on its own line (the tests' entry point).
@@ -372,17 +872,37 @@ clean_rule() {
     group_flush
 }
 
+# 0 when the folder uv names is a uv cache of the user's: a plain folder of its
+# own inside the home, holding the tag uv writes into every cache it creates.
+# `uv cache prune` empties whatever folder it is pointed at.
+uv_cache_dir_ok() {
+    local dir="$1" head=""
+    mole_rule_root_ok "$dir" && mole_path_is_plain_home_item "$dir" || return 1
+    [[ -d "$dir" && ! -L "$dir" && -f "$dir/CACHEDIR.TAG" && ! -L "$dir/CACHEDIR.TAG" ]] || return 1
+    IFS= read -r -n 43 head < "$dir/CACHEDIR.TAG" 2> /dev/null || true
+    [[ "$head" == "Signature: 8a477f597d28d172789f06886806bc55" ]]
+}
+
 # uv hardlinks (or symlinks) its cache into every virtualenv, so deleting the
 # folder frees little and can break environments. Only uv's own prune runs,
 # and only when uv is installed (Mac: lib/clean/dev.sh clean_uv_cache).
+# Both uv calls run in /: uv reads cache-dir from a uv.toml or pyproject.toml
+# in the current folder or above it, so a downloaded project could otherwise
+# point the prune at the user's documents. The folder that was checked is then
+# named to the prune, so nothing else can redirect it either.
 clean_uv_cache() {
     local label="$1" root="$2" owners="$3" dir
     command -v uv > /dev/null 2>&1 || return 0
-    dir=$(mole_c timeout 10 uv cache dir 2> /dev/null) || return 0
+    check_begins "$label"
+    dir=$(cd / && mole_c timeout 10 uv cache dir 2> /dev/null) || return 0
     [[ "$dir" == /* && "$dir" != *$'\n'* && -d "$dir" ]] || return 0
     # uv prunes the entire cache and cannot exclude individual entries.
     if mole_whitelisted "$label" "$dir" || mole_whitelisted "$label" "$root" || mole_whitelist_keeps_child "$dir"; then
         group_note "$(whitelist_note "$label")"
+        return 0
+    fi
+    if ! uv_cache_dir_ok "$dir"; then
+        group_note "$label · left alone, $(mole_display_path "$dir") is not a uv cache inside your home"
         return 0
     fi
     local rc=0
@@ -395,22 +915,29 @@ clean_uv_cache() {
         return 0
     fi
     if [[ "$DRY_RUN" == "true" ]]; then
-        group_note "$label · would run uv cache prune"
+        group_note "$label · would run uv cache prune in $(mole_display_path "$dir")"
         return 0
     fi
     # Free space, not du: hardlinked files cost nothing to keep.
     local before after
     before=$(get_free_space_kb "$dir")
-    if UV_LOCK_TIMEOUT=10 mole_c timeout 300 uv cache prune > /dev/null 2>&1; then
+    # --foreground, here and below: without it timeout moves the tool out of
+    # the reach of Ctrl+C, and the tool would run to its end first.
+    CLEANING_TOOL=("$label" "$dir" "uv cache prune" free "$before")
+    if (cd / && UV_CACHE_DIR="$dir" UV_LOCK_TIMEOUT=10 mole_c timeout --foreground 300 uv cache prune > /dev/null 2>&1 198>&-); then
         after=$(get_free_space_kb "$dir")
         log_operation clean REMOVED "$dir" "uv cache prune"
         if ((after > before)); then
             G_KB=$((G_KB + after - before))
             G_COUNT=$((G_COUNT + 1))
+        else
+            group_note "$label · pruned, no space freed"
         fi
     else
-        debug_log "uv cache prune failed"
+        log_operation clean FAILED "$dir" "uv cache prune"
+        G_FAIL_TEXT="$label · uv cache prune failed"
     fi
+    CLEANING_TOOL=()
     return 0
 }
 
@@ -428,6 +955,7 @@ clean_uv_cache() {
 clean_go_modcache() {
     local label="$1" root="$2" owners="$3" out dir gopath
     command -v go > /dev/null 2>&1 || return 0
+    check_begins "$label"
     out=$(cd / && mole_c env GOTOOLCHAIN=local GOFLAGS=-modcacherw timeout 10 go env GOMODCACHE GOPATH 2> /dev/null) || return 0
     [[ "$out" == *$'\n'* ]] || return 0
     dir="${out%%$'\n'*}"
@@ -458,6 +986,7 @@ clean_go_modcache() {
     if [[ "$DRY_RUN" == "true" ]]; then
         G_KB=$((G_KB + kb))
         G_COUNT=$((G_COUNT + 1))
+        listing_paths && G_PATHS+=("$kb"$'\t'"$dir")
         return 0
     fi
     # Right before the command: still a plain folder, and no mount inside that
@@ -466,11 +995,12 @@ clean_go_modcache() {
     rc=0
     mole_mount_within "$dir" || rc=$?
     if [[ $rc -ne 1 ]]; then
-        debug_log "$label: a mount at or below $dir, kept"
+        group_note "$label · mounted from elsewhere, left alone"
         return 0
     fi
     local ok=true
-    (cd / && mole_c env GOTOOLCHAIN=local GOFLAGS=-modcacherw GOMODCACHE="$dir" timeout 300 go clean -modcache > /dev/null 2>&1) || ok=false
+    CLEANING_TOOL=("$label" "$dir" "go clean -modcache" size "$kb")
+    (cd / && mole_c env GOTOOLCHAIN=local GOFLAGS=-modcacherw GOMODCACHE="$dir" timeout --foreground 300 go clean -modcache > /dev/null 2>&1 198>&-) || ok=false
     local left=0
     [[ -d "$dir" ]] && left=$(mole_path_kb "$dir")
     if ((kb > left)); then
@@ -479,19 +1009,40 @@ clean_go_modcache() {
         else
             log_operation clean REMOVED "$dir" "go clean -modcache, partial"
         fi
+        CLEANING_TOOL=()
         G_KB=$((G_KB + kb - left))
         G_COUNT=$((G_COUNT + 1))
     fi
-    [[ "$ok" == true ]] || debug_log "go clean -modcache failed"
+    if [[ "$ok" != true ]]; then
+        ((kb > left)) || log_operation clean FAILED "$dir" "go clean -modcache"
+        G_FAIL_TEXT="$label · go clean -modcache failed"
+    fi
+    CLEANING_TOOL=()
     return 0
+}
+
+# The rule table, worked out once per run by main; the tests call the steps
+# without main and get it fresh.
+CLEAN_RULES=""
+clean_rules() {
+    if [[ -n "$CLEAN_RULES" ]]; then printf '%s\n' "$CLEAN_RULES"; else mole_clean_rules; fi
+}
+
+# 0 when this run visits a rule: GPU shader rules are opt-in, by --gpu-shaders
+# or by their name in --only, and --only leaves the rows it does not name out
+# without a word.
+rule_in_run() {
+    local section="$1" label="$2"
+    [[ -n "$section" ]] || return 1
+    [[ "$section" == "GPU shaders" && "$GPU_SHADERS" != true && ${#ONLY_KEYS[@]} -eq 0 ]] && return 1
+    ! mole_rule_not_chosen "$label"
 }
 
 clean_user_rules() {
     local current="" section label root owners selector redirected=false told=false
     cache_home_redirected && redirected=true
     while IFS='|' read -r section label root owners selector; do
-        [[ -n "$section" ]] || continue
-        [[ "$section" == "GPU shaders" && "$GPU_SHADERS" != true ]] && continue
+        rule_in_run "$section" "$label" || continue
         if [[ "$section" != "$current" ]]; then
             group_flush
             if [[ -n "$current" ]]; then
@@ -515,90 +1066,158 @@ clean_user_rules() {
         }
         start_section_spinner "Scanning $label..."
         clean_rule_collect "$label" "$root" "$owners" "$selector"
-    done < <(mole_clean_rules)
+    done < <(clean_rules)
     group_flush
     stop_section_spinner
     [[ -n "$current" ]] && end_section
     return 0
 }
 
+# Names of the Trash entries that --trash-before keeps, as keys "x<name>" of
+# TRASH_NEWER. An entry's .trashinfo is written when it is trashed and never
+# after, so its change time (ctime) decides. The entry's own one, which moving
+# it sets as well, counts only without a record: it also changes when a run
+# could remove just a part of the entry. Fails when the times cannot be read;
+# then nothing may go.
+declare -A TRASH_NEWER=()
+find_newer_trash() {
+    local files="$1" info="$2" dir row name
+    local -a rows=()
+    local -A recorded=()
+    TRASH_NEWER=()
+    for dir in "$info" "$files"; do
+        [[ -d "$dir" ]] || continue
+        mapfile -d '' -t rows < <(find "$dir" -mindepth 1 -maxdepth 1 -printf '%C@ %f\0' 2> /dev/null) || return 1
+        wait "$!" || return 1
+        for row in ${rows[@]+"${rows[@]}"}; do
+            [[ "${row%%.*}" =~ ^[0-9]+$ ]] || return 1
+            name="${row#* }"
+            if [[ "$dir" == "$info" ]]; then
+                [[ "$name" == *.trashinfo ]] || continue
+                name="${name%.trashinfo}"
+                recorded["x$name"]=1
+            elif [[ -n "${recorded["x$name"]:-}" ]]; then
+                continue
+            fi
+            ((${row%%.*} >= TRASH_BEFORE)) || continue
+            TRASH_NEWER["x$name"]=1
+        done
+    done
+    return 0
+}
+
 clean_trash() {
+    mole_rule_not_chosen "Trash" && return 0
     start_section "Trash"
+    check_begins "Trash"
+    clean_trash_entries
+    stop_section_spinner
+    end_section
+}
+
+clean_trash_entries() {
     local files="$MOLE_TRASH_DIR/files" info="$MOLE_TRASH_DIR/info"
-    if [[ ! -d "$files" || -L "$files" ]]; then
-        end_section
-        return 0
-    fi
-    local -a entries=() eligible=()
-    local e
-    mapfile -d '' -t entries < <(find "$files" -mindepth 1 -maxdepth 1 -print0 2> /dev/null)
-    if ! wait "$!" || [[ ${#entries[@]} -eq 0 ]]; then
-        end_section
-        return 0
-    fi
+    [[ -d "$files" && ! -L "$files" ]] || return 0
+    local -a entries=() candidates=()
+    local e newer=0
+    mapfile -d '' -t entries < <(find "$files" -mindepth 1 -maxdepth 1 -print0 2> /dev/null) || return 0
+    wait "$!" || return 0
+    [[ ${#entries[@]} -gt 0 ]] || return 0
     if mole_whitelisted "Trash" "$MOLE_TRASH_DIR"; then
         skip_line "$(whitelist_note Trash)"
-        end_section
         return 0
     fi
-    # One mount snapshot for this sizing pass; mole_remove_cache reads the
-    # table again right before rm.
-    local _MOLE_MOUNT_SNAP_ROOT="" _MOLE_MOUNT_SNAP_PHYS="" _MOLE_MOUNT_SNAP_LIST=""
-    mole_mount_snapshot "$files" || true
-    local kb=0 removed=0 left=0 meta
+    TRASH_NEWER=()
+    if [[ -n "$TRASH_BEFORE" ]] && ! find_newer_trash "$files" "$info"; then
+        skip_line "Trash · left alone, could not tell when its items were trashed"
+        return 0
+    fi
+    start_section_spinner "Scanning Trash..."
+    mole_whitelist_near "$MOLE_TRASH_DIR"
+    local -a MOLE_WHITELIST_PATTERNS=(${MOLE_WHITELIST_NEAR[@]+"${MOLE_WHITELIST_NEAR[@]}"})
     for e in "${entries[@]}"; do
+        if [[ -n "${TRASH_NEWER["x${e##*/}"]:-}" ]]; then
+            newer=$((newer + 1))
+            continue
+        fi
         # Keep the payload and its restore record together.
         mole_whitelist_keeps_child "$e" && continue
         mole_whitelist_keeps_child "$info/${e##*/}.trashinfo" && continue
-        mole_cache_child_ok "$e" "$files" || continue
-        eligible+=("$e")
+        candidates+=("$e")
     done
-    if [[ ${#eligible[@]} -gt 0 ]]; then
-        kb=$(mole_rule_paths_kb "${eligible[@]}")
-    fi
-    if [[ "$DRY_RUN" == "true" ]]; then
-        if [[ ${#eligible[@]} -gt 0 ]]; then
-            report_line "Trash" "$kb" "${#eligible[@]}"
-            add_total "$kb" "${#eligible[@]}"
+    ELIGIBLE=()
+    REFUSED=0
+    [[ ${#candidates[@]} -eq 0 ]] || find_eligible "$files" "${candidates[@]}"
+    keep_listed
+    if [[ ${#ELIGIBLE[@]} -eq 0 ]]; then
+        if ((newer > 0)); then
+            skip_line "Trash · left alone, $(mole_count_label "$newer" "item was" "items were") trashed later"
+        elif ((UNLISTED > 0)); then
+            skip_line "$(unlisted_note Trash)"
+        elif ((REFUSED > 0)); then
+            skip_line "$(refused_note Trash "$files")"
         fi
-        end_section
         return 0
     fi
-    local -a failed_entries=()
-    for e in ${eligible[@]+"${eligible[@]}"}; do
-        if mole_remove_cache "$e" "$files" clean "Trash"; then
-            removed=$((removed + 1))
-            meta="$info/${e##*/}.trashinfo"
-            if [[ -f "$meta" ]]; then
-                mole_remove_cache "$meta" "$info" clean "Trash info" || true
-            fi
-        else
-            failed_entries+=("$e")
+    local -a eligible=("${ELIGIBLE[@]}")
+    measure_paths "${eligible[@]}"
+    local kb=$MEASURED_KB left=0 note=""
+    ((MEASURED_KB == MEASURED_DU)) || note="$SHARED_NOTE"
+    ((newer == 0)) || note+=" ${GRAY}($(mole_count_label "$newer" "newer item") kept)${NC}"
+    note+=$(left_alone_note "$REFUSED" "$UNLISTED")
+    if [[ "$DRY_RUN" == "true" ]]; then
+        save_list "${eligible[@]}"
+        report_line "Trash" "$kb" "${#eligible[@]}" "$note"
+        if listing_paths; then
+            G_PATHS=(${MEASURED_ROWS[@]+"${MEASURED_ROWS[@]}"})
+            flush_paths "Trash"
         fi
-    done
-    if [[ ${#failed_entries[@]} -gt 0 ]]; then
-        left=$(mole_rule_paths_kb "${failed_entries[@]}")
+        add_total "$kb" "${#eligible[@]}"
+        return 0
+    fi
+    REMOVE_INFO="$info"
+    remove_paths "Trash" "$files" "${eligible[@]}"
+    if ((${#REMOVE_LEFT[@]} > 0)); then
+        measure_paths "${REMOVE_LEFT[@]}"
+        left=$MEASURED_KB
     fi
     kb=$((kb > left ? kb - left : 0))
-    if ((removed > 0)); then
-        report_line "Trash" "$kb" "$removed"
-        add_total "$kb" "$removed"
+    CLEANING_LABEL=""
+    REMOVE_INFO=""
+    if ((REMOVE_COUNT > 0 || kb > 0)); then
+        add_total "$kb" "$REMOVE_COUNT"
+        report_line "Trash" "$kb" "$REMOVE_COUNT" "$note"
     fi
-    end_section
+    ((${#REMOVE_LEFT[@]} == 0)) || fail_items "Trash" "${#REMOVE_LEFT[@]}" "$left"
+}
+
+# start_section without its record, which was already written.
+start_section_text() {
+    local MOLE_PORCELAIN_FD=""
+    start_section "$1"
 }
 
 # The largest ~/.cache folders no rule knows: listed with their size, never
 # selected. Folders that hold a rule's root (JetBrains, mozilla) are left out.
+unknown_caches_wanted() {
+    local c="$MOLE_CACHE_HOME"
+    [[ ${#ONLY_KEYS[@]} -eq 0 && -d "$c" && ! -L "$c" ]] || return 1
+    ! cache_home_redirected
+}
 report_unknown_caches() {
     local c="$MOLE_CACHE_HOME"
-    [[ -d "$c" && ! -L "$c" ]] || return 0
-    cache_home_redirected && return 0
+    unknown_caches_wanted || return 0
+    # The heading a person sees appears only when there is something to list;
+    # a front end is told the section was visited either way.
+    mole_porcelain section "Not cleaned"
+    mole_porcelain check "Other cache folders"
+    start_section_spinner "Measuring other cache folders..."
     local -a roots=()
     local section label root rest
     while IFS='|' read -r section label root rest; do
         [[ -n "$root" ]] && roots+=("$root")
-    done < <(mole_clean_rules)
-    local rows="" kb path known r
+    done < <(clean_rules)
+    local found="" kb path known r shown
     while IFS=$'\t' read -r -d '' kb path; do
         [[ "$path" == "$c/"* && "${path#"$c/"}" != */* ]] || continue
         [[ "$kb" =~ ^[0-9]+$ ]] || continue
@@ -607,15 +1226,21 @@ report_unknown_caches() {
         for r in "${roots[@]}"; do
             [[ "$r" == "$path" || "$r" == "$path/"* ]] && known=true && break
         done
-        [[ "$known" == false && "$path" != "$c/mole" ]] || continue
-        rows+="$kb"$'\t'"$path"$'\n'
+        [[ "$known" == false && "$path" != "$c/vole" ]] || continue
+        # One line per folder, whatever its name holds.
+        mole_escape_log_value_into shown "$(mole_display_path "$path")"
+        found+="$kb"$'\t'"$shown"$'\n'
     done < <(mole_c du -xk -d 1 -0 -- "$c" 2> /dev/null)
-    [[ -n "$rows" ]] || return 0
-    start_section "Not cleaned"
-    while IFS=$'\t' read -r kb path; do
-        [[ -n "$path" ]] || continue
-        review_line "$(mole_display_path "$path") · $(colorize_human_size "$(bytes_to_human_kb "$kb")")"
-    done < <(printf '%s' "$rows" | sort -t $'\t' -k1,1 -rn | head -5)
+    stop_section_spinner
+    if [[ -z "$found" ]]; then
+        mole_porcelain section-end "Not cleaned"
+        return 0
+    fi
+    start_section_text "Not cleaned"
+    while IFS=$'\t' read -r kb shown; do
+        [[ -n "$shown" ]] || continue
+        review_line "$shown · $(colorize_human_size "$(bytes_to_human_kb "$kb")")"
+    done < <(printf '%s' "$found" | sort -t $'\t' -k1,1 -rn | head -5)
     end_section
 }
 
@@ -649,11 +1274,28 @@ have_user_flatpak() { have_flatpak && [[ -d "$MOLE_DATA_HOME/flatpak/repo" ]]; }
 SYSTEM_FLATPAK_DIR=/var/lib/flatpak
 have_system_flatpak() { have_flatpak && [[ -d "$SYSTEM_FLATPAK_DIR/repo" ]]; }
 
-# What the sudo step covers on this machine, for the prompt and skip lines.
+# The name of apt's row. A machine that also has paccache (pacman beside apt)
+# has two package caches, and two rows never share a name.
+apt_cache_label() {
+    if have_paccache; then printf '%s' "Package cache (apt)"; else printf '%s' "Package cache"; fi
+}
+# "Package cache" in the whitelist or --skip keeps both.
+apt_cache_kept() {
+    mole_whitelisted "$(apt_cache_label)" "$APT_ARCHIVES_DIR" || mole_rule_kept "Package cache" "$APT_ARCHIVES_DIR"
+}
+
+# 0 when the row is on this machine and neither --only, --skip nor the
+# whitelist leaves it out.
+paccache_wanted() { have_paccache && ! mole_whitelisted "Package cache" "$PACMAN_CACHE_DIR"; }
+apt_cache_wanted() { have_apt_cache && ! apt_cache_kept; }
+journal_wanted() { have_journal && ! mole_whitelisted "Journal logs" /var/log/journal; }
+sudo_items_wanted() { paccache_wanted || apt_cache_wanted || journal_wanted; }
+
+# What the sudo step will do in this run, for the prompt.
 sudo_items_label() {
     local -a items=()
-    if have_paccache || have_apt_cache; then items+=("Package cache"); fi
-    have_journal && items+=("journal")
+    if paccache_wanted || apt_cache_wanted; then items+=("Package cache"); fi
+    journal_wanted && items+=("journal")
     local IFS=','
     local joined="${items[*]}"
     joined="${joined//,/, }"
@@ -673,13 +1315,21 @@ sudo_items_phrase() {
 # cancels.
 prompt_for_system_clean() {
     [[ "$DRY_RUN" != "true" ]] || return 0
-    have_paccache || have_apt_cache || have_journal || return 0
+    sudo_items_wanted || return 0
     if sudo -n true 2> /dev/null; then
         mole_sudo_ready && SYSTEM_READY=true
         [[ -t 1 ]] && echo -e "${GREEN}${ICON_SUCCESS}${NC} Admin access already available"
         return 0
     fi
-    [[ -t 0 ]] || return 0
+    if [[ ! -t 0 ]]; then
+        # No terminal to ask on. A front end that reads --porcelain may have
+        # set sudo's askpass program for it.
+        if [[ -n "$MOLE_PORCELAIN_FD" ]]; then
+            MOLE_SUDO_ASKPASS_OK=true
+            mole_sudo_ready && SYSTEM_READY=true
+        fi
+        return 0
+    fi
     local key what
     what=$(sudo_items_phrase)
     while true; do
@@ -720,6 +1370,8 @@ prompt_for_system_clean() {
 # (pinned runtimes and those an app uses stay); no sudo.
 clean_flatpak_unused() {
     local dir="$MOLE_DATA_HOME/flatpak" label="Unused Flatpak runtimes"
+    mole_rule_not_chosen "$label" && return 0
+    check_begins "$label"
     if mole_whitelisted "$label" "$dir"; then
         skip_line "$(whitelist_note "$label")"
         return 0
@@ -730,15 +1382,24 @@ clean_flatpak_unused() {
     fi
     local before after
     before=$(mole_path_kb "$dir")
-    if mole_c timeout 900 flatpak uninstall --user --unused --noninteractive > /dev/null 2>&1; then
+    CLEANING_TOOL=("$label" "$dir" "flatpak uninstall --user --unused" size "$before")
+    # LC_ALL and not mole_c, here and for the sudo commands below: bash runs the
+    # interrupt handler inside a function that was called with its output
+    # redirected, so what the handler prints would be lost.
+    if LC_ALL=C LANG=C timeout --foreground 900 flatpak uninstall --user --unused --noninteractive > /dev/null 2>&1 198>&-; then
         after=$(mole_path_kb "$dir")
         log_operation clean REMOVED "$dir" "flatpak uninstall --user --unused, $(bytes_to_human_kb "$before") before, $(bytes_to_human_kb "$after") after"
+        CLEANING_TOOL=()
         if ((before > after)); then
             report_line "$label" "$((before - after))" 1
             add_total "$((before - after))" 1
+        else
+            skip_line "$label · done, no space freed"
         fi
     else
-        log_error "flatpak uninstall --user --unused failed"
+        log_operation clean FAILED "$dir" "flatpak uninstall --user --unused"
+        CLEANING_TOOL=()
+        fail_line "$label · flatpak uninstall --user --unused failed"
     fi
 }
 
@@ -831,7 +1492,18 @@ report_container_storage() {
     done
 }
 
+# 0 when the System section has a row in this run.
+system_wanted() {
+    [[ ${#ONLY_KEYS[@]} -eq 0 ]] && return 0
+    local label
+    for label in "Unused Flatpak runtimes" "Package cache" "$(apt_cache_label)" "Journal logs"; do
+        mole_rule_not_chosen "$label" || return 0
+    done
+    return 1
+}
+
 clean_system() {
+    system_wanted || return 0
     local have_paccache=false have_apt=false have_journal=false user_flatpak=false system_flatpak=false
     have_paccache && have_paccache=true
     have_apt_cache && have_apt=true
@@ -842,24 +1514,62 @@ clean_system() {
     start_section "System"
     [[ "$user_flatpak" == "true" ]] && clean_flatpak_unused
 
-    if [[ "$have_paccache" == "true" || "$have_apt" == "true" || "$have_journal" == "true" ]]; then
-        if [[ "$DRY_RUN" != "true" && "$SYSTEM_READY" != "true" ]]; then
-            skip_line "$(sudo_items_label) · skipped without sudo"
+    if [[ "$DRY_RUN" != "true" && "$SYSTEM_READY" != "true" ]]; then
+        report_without_sudo
+    else
+        clean_system_sudo_items "$have_paccache" "$have_journal" "$have_apt"
+    fi
+    # What Vole only reports is no part of a run that names its rows.
+    if [[ ${#ONLY_KEYS[@]} -eq 0 ]]; then
+        [[ "$system_flatpak" == "true" ]] && report_system_flatpak_unused
+        report_snap_revisions
+        report_coredumps
+        report_container_storage
+    fi
+    end_section
+}
+
+# Each sudo row on its own line when there is no sudo, so a row the user left
+# out reads as left out and not as one that lacked a password.
+report_without_sudo() {
+    local PORCELAIN_NEEDS=sudo label
+    if have_paccache && ! mole_rule_not_chosen "Package cache"; then
+        if paccache_wanted; then
+            skip_line "Package cache · skipped without sudo"
         else
-            clean_system_sudo_items "$have_paccache" "$have_journal" "$have_apt"
+            skip_line "$(whitelist_note "Package cache")"
         fi
     fi
-    [[ "$system_flatpak" == "true" ]] && report_system_flatpak_unused
-    report_snap_revisions
+    label=$(apt_cache_label)
+    if have_apt_cache && ! mole_rule_not_chosen "$label"; then
+        if apt_cache_wanted; then
+            skip_line "$label · skipped without sudo"
+        else
+            skip_line "$(whitelist_note "$label")"
+        fi
+    fi
+    if have_journal && ! mole_rule_not_chosen "Journal logs"; then
+        if journal_wanted; then
+            skip_line "Journal logs · skipped without sudo"
+        else
+            skip_line "$(whitelist_note "Journal logs")"
+        fi
+    fi
+}
 
-    report_coredumps
-    report_container_storage
-    end_section
+# tool_begins <label> <folder> <command> <KB its end would count>: one of the
+# package cache commands is about to run. Always 0.
+tool_begins() {
+    local before=""
+    (($4 == 0)) || before=$(mole_path_kb "$2")
+    CLEANING_TOOL=("$1" "$2" "$3" size "$before")
 }
 
 clean_system_sudo_items() {
     local have_paccache="$1" have_journal="$2" have_apt="${3:-false}"
-    if [[ "$have_paccache" == "true" ]]; then
+    local PORCELAIN_NEEDS=sudo
+    if [[ "$have_paccache" == "true" ]] && ! mole_rule_not_chosen "Package cache"; then
+        check_begins "Package cache"
         if mole_whitelisted "Package cache" "$PACMAN_CACHE_DIR"; then
             skip_line "$(whitelist_note "Package cache")"
         elif [[ -e /var/lib/pacman/db.lck ]]; then
@@ -884,13 +1594,19 @@ clean_system_sudo_items() {
                 fi
                 if [[ "$DRY_RUN" == "true" ]]; then
                     report_line "Package cache, older versions" "$kb" "$count" "$note"
+                    G_PATHS=("$kb"$'\t'"$PACMAN_CACHE_DIR")
+                    flush_paths "Package cache"
                     add_total "$freed_kb" "$count"
-                elif mole_c sudo paccache -rk2 > /dev/null 2>&1; then
+                elif tool_begins "Package cache, older versions" "$PACMAN_CACHE_DIR" "paccache -rk2" "$freed_kb" &&
+                    LC_ALL=C LANG=C sudo paccache -rk2 > /dev/null 2>&1 198>&-; then
+                    CLEANING_TOOL=()
                     report_line "Package cache, older versions" "$kb" "$count" "$note"
                     log_operation clean REMOVED "$PACMAN_CACHE_DIR" "paccache -rk2, $count files"
                     add_total "$freed_kb" "$count"
                 else
-                    log_error "paccache -rk2 failed"
+                    CLEANING_TOOL=()
+                    log_operation clean FAILED "$PACMAN_CACHE_DIR" "paccache -rk2"
+                    fail_line "Package cache, older versions · paccache -rk2 failed" "$count" "$kb"
                 fi
             fi
         fi
@@ -898,27 +1614,37 @@ clean_system_sudo_items() {
 
     [[ "$have_apt" == "true" ]] && clean_apt_cache
 
-    if [[ "$have_journal" == "true" ]]; then
+    if [[ "$have_journal" == "true" ]] && ! mole_rule_not_chosen "Journal logs"; then
         local before after
+        check_begins "Journal logs"
         if mole_whitelisted "Journal logs" /var/log/journal; then
             skip_line "$(whitelist_note "Journal logs")"
         else
             before=$(journal_usage_kb) || before=""
             if [[ "$DRY_RUN" == "true" ]]; then
                 ((before > 0)) && skip_line "Journal logs older than 2 weeks · journal uses $(bytes_to_human_kb "$before") now"
-            elif mole_c sudo journalctl --vacuum-time=2weeks > /dev/null 2>&1; then
+            elif CLEANING_TOOL=("Journal logs older than 2 weeks" /var/log/journal "journalctl --vacuum-time=2weeks" journal "$before") &&
+                LC_ALL=C LANG=C sudo journalctl --vacuum-time=2weeks > /dev/null 2>&1 198>&-; then
                 after=$(journal_usage_kb) || after=""
+                CLEANING_TOOL=()
+                # The vacuum ran as root: it is logged and answered even when
+                # the size could not be read before and after.
                 if [[ -z "$before" || -z "$after" ]]; then
                     log_operation clean REMOVED /var/log/journal "journalctl --vacuum-time=2weeks"
+                    skip_line "Journal logs older than 2 weeks · trimmed, size not known"
                     return 0
                 fi
-                # The vacuum ran as root; it is logged even when the size could
-                # not be read before and after.
                 log_operation clean REMOVED /var/log/journal "journalctl --vacuum-time=2weeks, $(bytes_to_human_kb "$before") before, $(bytes_to_human_kb "$after") after"
                 if ((before > after)); then
                     report_line "Journal logs older than 2 weeks" "$((before - after))" 1
                     add_total "$((before - after))" 1
+                else
+                    skip_line "Journal logs older than 2 weeks · trimmed, no space freed"
                 fi
+            else
+                CLEANING_TOOL=()
+                log_operation clean FAILED /var/log/journal "journalctl --vacuum-time=2weeks"
+                fail_line "Journal logs older than 2 weeks · journalctl --vacuum-time=2weeks failed"
             fi
         fi
     fi
@@ -945,14 +1671,19 @@ apt_autoclean_preview() {
 # no longer download, the counterpart of paccache -rk2; apt-get clean, which
 # empties the cache, is never run. Skipped while apt or dpkg runs.
 clean_apt_cache() {
-    if mole_whitelisted "Package cache" "$APT_ARCHIVES_DIR"; then
-        skip_line "$(whitelist_note "Package cache")"
+    local label PORCELAIN_KEY
+    label=$(apt_cache_label)
+    mole_rule_not_chosen "$label" && return 0
+    PORCELAIN_KEY="$label"
+    check_begins "$label"
+    if apt_cache_kept; then
+        skip_line "$(whitelist_note "$label")"
         return 0
     fi
     local busy=0
     mole_apt_busy || busy=$?
     if [[ $busy -ne 1 ]]; then
-        skip_line "Package cache · skipped while apt or dpkg is running"
+        skip_line "$label · skipped while apt or dpkg is running"
         return 0
     fi
     # awk can emit a subtotal even if apt-get exits with an error.
@@ -968,13 +1699,19 @@ clean_apt_cache() {
     fi
     if [[ "$DRY_RUN" == "true" ]]; then
         report_line "Package cache, old package files" "$kb" "$count" "$note"
+        G_PATHS=("$kb"$'\t'"$APT_ARCHIVES_DIR")
+        flush_paths "$label"
         add_total "$freed_kb" "$count"
-    elif mole_c sudo apt-get autoclean > /dev/null 2>&1; then
+    elif tool_begins "Package cache, old package files" "$APT_ARCHIVES_DIR" "apt-get autoclean" "$freed_kb" &&
+        LC_ALL=C LANG=C sudo apt-get autoclean > /dev/null 2>&1 198>&-; then
+        CLEANING_TOOL=()
         report_line "Package cache, old package files" "$kb" "$count" "$note"
         log_operation clean REMOVED "$APT_ARCHIVES_DIR" "apt-get autoclean, $count files"
         add_total "$freed_kb" "$count"
     else
-        log_error "apt-get autoclean failed"
+        CLEANING_TOOL=()
+        log_operation clean FAILED "$APT_ARCHIVES_DIR" "apt-get autoclean"
+        fail_line "Package cache, old package files · apt-get autoclean failed" "$count" "$kb"
     fi
 }
 
@@ -983,9 +1720,10 @@ clean_apt_cache() {
 # they take and the command, the same choice as keeping two versions in
 # paccache. Sizes are the .snap files, which every user can stat.
 report_snap_revisions() {
-    command -v snap > /dev/null 2>&1 || return 0
+    mole_snapd_present || return 0
     local label="Snap previous revisions"
     mole_whitelisted "$label" "$SNAPD_SNAPS_DIR" && return 0
+    check_begins "$label"
     local out line name rev notes bytes total=0 apps=0 first=""
     out=$(mole_c timeout 20 snap list --all 2> /dev/null) || return 0
     declare -A seen=()
@@ -1023,7 +1761,7 @@ _clean_write_refusal() {
 # when the system refused the write.
 _clean_write_check() {
     local output="" path=""
-    if ! output=$(LC_ALL=C mktemp -d "$1/.mole-write-check.XXXXXX" 2>&1); then
+    if ! output=$(LC_ALL=C mktemp -d "$1/.vole-write-check.XXXXXX" 2>&1); then
         _clean_write_refusal "${output##*$'\n'}"
         return
     fi
@@ -1052,15 +1790,74 @@ refuse_cleanup_without_write_access() {
     done
     [[ -n "$refused_target" ]] || return 0
 
-    printf 'mo clean cannot remove files from this shell: writing to %s was refused (%s).\n' "$(mole_display_path "$refused_target")" "$refused_reason" >&2
+    printf 'vole clean cannot remove files from this shell: writing to %s was refused (%s).\n' "$(mole_display_path "$refused_target")" "$refused_reason" >&2
     printf 'Nothing was removed.' >&2
-    [[ "$refused_reason" == "Read-only file system" ]] || printf ' If this shell runs in a sandbox, run mo clean in your own terminal.' >&2
+    [[ "$refused_reason" == "Read-only file system" ]] || printf ' If this shell runs in a sandbox, run vole clean in your own terminal.' >&2
     printf '\n' >&2
     return 1
 }
 
+# The sections this run visits, in order, for a front end's progress. Told
+# before anything else, so it never has to guess how much is left.
+write_plan() {
+    [[ -n "$MOLE_PORCELAIN_FD" ]] || return 0
+    local section label rest last=""
+    local -a plan=()
+    while IFS='|' read -r section label rest; do
+        rule_in_run "$section" "$label" || continue
+        [[ "$section" == "$last" ]] || plan+=("$section")
+        last="$section"
+    done < <(clean_rules)
+    mole_rule_not_chosen "Trash" || plan+=("Trash")
+    unknown_caches_wanted && plan+=("Not cleaned")
+    system_wanted && plan+=("System")
+    mole_porcelain plan ${plan[@]+"${plan[@]}"}
+}
+
+# Stops the run when --skip or --only names no row: with a misspelled --skip,
+# what the user wanted to keep would go. The desktop app passes the names of an
+# earlier preview, and a rule may be gone since then, so it is only told.
+check_named_rules() {
+    local name label labels near bad=false
+    ((${#SKIP_KEYS[@]} + ${#ONLY_KEYS[@]} > 0)) || return 0
+    labels=$(clean_rules | cut -d '|' -f 2)
+    for name in ${ONLY_KEYS[@]+"${ONLY_KEYS[@]}"}; do
+        # A front end passes the names it was given, so it always means that one.
+        [[ -n "$MOLE_PORCELAIN_FD" || $'\n'"$labels"$'\n' == *$'\n'"$name"$'\n'* ]] && ONLY_EXACT["x$name"]=1
+    done
+    for name in ${SKIP_KEYS[@]+"${SKIP_KEYS[@]}"} ${ONLY_KEYS[@]+"${ONLY_KEYS[@]}"}; do
+        mole_rule_known "$name" "$labels" && continue
+        near=""
+        while IFS= read -r label; do
+            [[ "${label,,}" == *"${name,,}"* || "${name,,}" == *"${label,,}"* ]] && near="$label" && break
+        done < <(printf '%s\n' "$labels")
+        printf 'Unknown rule: %s%s\n' "$name" "${near:+ (did you mean \"$near\"?)}" >&2
+        bad=true
+    done
+    [[ "$bad" == false || -n "$MOLE_PORCELAIN_FD" ]] && return 0
+    echo "Nothing was removed. vole clean --dry-run prints the names." >&2
+    return 1
+}
+
+# Names the keep-list entries that keep nothing, so nobody relies on them.
+report_unclear_whitelist() {
+    local entry labels
+    ((${#MOLE_WHITELIST[@]} > 0 && ${#ONLY_KEYS[@]} == 0)) || return 0
+    for entry in ${MOLE_WHITELIST_UNCLEAR[@]+"${MOLE_WHITELIST_UNCLEAR[@]}"}; do
+        skip_line "Keep list entry $entry · not understood, please check it"
+    done
+    labels=$(clean_rules | cut -d '|' -f 2)
+    for entry in "${MOLE_WHITELIST[@]}"; do
+        [[ "$entry" == */* || "$entry" == \~* || "$entry" == \$* ]] && continue
+        [[ "$entry" == \"?*\" || "$entry" == \'?*\' ]] && entry="${entry:1:${#entry}-2}"
+        mole_rule_known "$entry" "$labels" || skip_line "Keep list entry $entry · matches no rule on this computer"
+    done
+    return 0
+}
+
 main() {
-    local initial_free
+    local initial_free started
+    started=$(date +%s)
     initial_free=$(get_free_space_kb "$HOME")
 
     echo -e "${PURPLE_BOLD}Clean Your Linux${NC}"
@@ -1071,33 +1868,55 @@ main() {
         echo -e "${GRAY}${ICON_WARNING} Use --dry-run to preview${NC}"
     fi
     if ! mole_whitelist_load; then
-        echo "Cannot read $(mole_display_path "$MOLE_WHITELIST_FILE"); fix or remove it, then run mo clean again." >&2
+        echo "Cannot read $(mole_display_path "$MOLE_WHITELIST_FILE") as text; fix or remove it, then run vole clean again." >&2
         exit 1
     fi
+    CLEAN_RULES=$(mole_clean_rules)
+    check_named_rules || exit 1
     refuse_cleanup_without_write_access || exit 1
+    if [[ "$DRY_RUN" != "true" ]]; then
+        mole_run_lock clean || exit 1
+        # Not across the password prompt: the process that keeps sudo fresh
+        # would inherit the lock and hold it after this run.
+        exec 198>&-
+    fi
+    write_plan
+    [[ "$DRY_RUN" == "true" ]] && mole_porcelain scan-started "$started"
+    report_unclear_whitelist
     prompt_for_system_clean
+    [[ "$DRY_RUN" == "true" ]] || mole_run_lock clean || exit 1
+    [[ "$DRY_RUN" == "true" ]] || CLEANING_STARTED=true
 
     clean_user_rules
     clean_trash
     report_unknown_caches
     clean_system
 
-    local heading size
+    local heading size what="" mode=real
     local -a details=()
     size=$(bytes_to_human_kb "$TOTAL_KB")
+    ((TOTAL_ITEMS == 0)) || what=" · $(mole_count_label "$TOTAL_ITEMS" item)"
     if [[ "$DRY_RUN" == "true" ]]; then
+        mode=dry
         heading="Dry run complete - no changes made"
-        if ((TOTAL_KB > 0)); then
-            details+=("Potential space: $(colorize_human_size "$size") · $(mole_count_label "$TOTAL_ITEMS" item)")
+        if ((TOTAL_KB > 0 || TOTAL_ITEMS > 0)); then
+            details+=("Potential space: $(colorize_human_size "$size")$what")
         else
             details+=("No significant reclaimable space detected, system already clean.")
         fi
     else
         heading="Cleanup complete"
-        if ((TOTAL_KB > 0)); then
-            details+=("Removed: $(colorize_human_size "$size") · $(mole_count_label "$TOTAL_ITEMS" item)")
-        else
+        if ((TOTAL_KB > 0 || TOTAL_ITEMS > 0)); then
+            mole_forget_analyzer_sizes
+            details+=("Removed: $(colorize_human_size "$size")$what")
+        elif ((FAILED_ITEMS == 0)); then
             details+=("System was already clean; no additional space freed.")
+        fi
+        if ((FAILED_ITEMS > 0)); then
+            heading="Cleanup finished, not everything could be removed"
+            what=""
+            ((FAILED_KB == 0)) || what=", $(bytes_to_human_kb "$FAILED_KB") left"
+            details+=("${YELLOW}$(mole_count_label "$FAILED_ITEMS" item) could not be removed${NC}$what")
         fi
         local final_free note=""
         final_free=$(get_free_space_kb "$HOME")
@@ -1106,12 +1925,29 @@ main() {
         fi
         details+=("Free space: $(bytes_to_human_kb "$final_free")$note")
     fi
+    mole_porcelain summary "$mode" "$TOTAL_KB" "$TOTAL_ITEMS" "$(get_free_space_kb "$HOME")" "$FAILED_ITEMS" "$FAILED_KB"
     print_summary_block "$heading" "${details[@]}"
     mole_sudo_end
 }
 
+# --list-rules. Also the rows that are not here now or are only reported: a
+# name the keep list honours must not look like one nothing has. apt has a name
+# of its own only beside paccache (apt_cache_label).
+list_rules() {
+    {
+        mole_whitelist_labels
+        if have_paccache && have_apt_cache; then printf '%s\n' "$(apt_cache_label)"; fi
+        printf '%s\n' "Unused Flatpak runtimes" "Unused Flatpak runtimes (system)" "Snap previous revisions" \
+            "${MOLE_RULES_WITH_FOLDER[@]}"
+    } | awk '!seen[$0]++'
+}
+
 # Sourced by the bats tests for its functions; run directly otherwise.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    if [[ "$LIST_RULES" == "true" ]]; then
+        list_rules
+        exit 0
+    fi
     if [[ "$WHITELIST_MODE" == "true" ]]; then
         source "$SCRIPT_DIR/lib/ui/menu_paginated.sh"
         manage_whitelist

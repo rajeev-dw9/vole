@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vole
+GenericName=System Cleaner
+Comment=Clean caches, remove apps, optimize, analyze disk usage and watch system health
+Exec=vole-gui
+Icon=io.github.vole.Vole
+Terminal=false
+Categories=System;Utility;GTK;
+Keywords=clean;cache;uninstall;disk;usage;monitor;optimize;
+StartupNotify=true
+StartupWMClass=io.github.vole.Vole

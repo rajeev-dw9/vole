@@ -85,9 +85,52 @@ func TestJSONOverviewKeepsThePerFolderDuTimeout(t *testing.T) {
 
 	result := performOverviewScanForJSONWithEntries("/", nil, []dirEntry{{
 		Name: "Fixture", Path: target, IsDir: true, Size: -1,
-	}})
+	}}, scanCacheReuse)
 	if result.TotalSize != 0 {
 		t.Fatalf("--json total = %d; want no size for the timed-out row", result.TotalSize)
+	}
+}
+
+// With --wait the row gets the time the interactive view gives it.
+func TestJSONOverviewWaitsForASlowRowWhenAsked(t *testing.T) {
+	target := useSlowDu(t, 100*time.Millisecond, 10*time.Second)
+	*waitMode = true
+	t.Cleanup(func() { *waitMode = false })
+
+	result := performOverviewScanForJSONWithEntries("/", nil, []dirEntry{{
+		Name: "Fixture", Path: target, IsDir: true, Size: -1,
+	}}, scanCacheReuse)
+	if result.TotalSize != slowDuKB*1024 {
+		t.Fatalf("--json --wait total = %d; want %d", result.TotalSize, slowDuKB*1024)
+	}
+}
+
+// A disk too slow for --fresh keeps the sizes it had, wherever they were stored.
+func TestFreshOverviewKeepsStoredSizesWhenDuTimesOut(t *testing.T) {
+	target := useSlowDu(t, 100*time.Millisecond, 10*time.Second)
+	resetOverviewSnapshotForTest()
+	t.Cleanup(resetOverviewSnapshotForTest)
+	scanned := filepath.Join(filepath.Dir(target), "scanned")
+	if err := os.Mkdir(scanned, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeOverviewSize(target, 80*testMiB); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveCacheToDisk(scanned, scanResult{TotalSize: 20 * testMiB, TotalFiles: 1}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []dirEntry{
+		{Name: "Stored", Path: target, IsDir: true, Size: -1},
+		{Name: "Scanned", Path: scanned, IsDir: true, Size: -1},
+	}
+
+	fresh := performOverviewScanForJSONWithEntries("/", nil, rows, scanCacheBypass)
+	if len(fresh.Entries) != 2 || fresh.TotalSize != 0 || fresh.Entries[0].Measured == nil {
+		t.Fatalf("fresh overview = %+v; want both rows not measured", fresh)
+	}
+	if again := performOverviewScanForJSONWithEntries("/", nil, rows, scanCacheReuse); again.TotalSize != 100*testMiB {
+		t.Fatalf("next overview = %d; want the 100 MiB known before", again.TotalSize)
 	}
 }
 

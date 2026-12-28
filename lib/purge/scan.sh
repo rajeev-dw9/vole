@@ -5,9 +5,10 @@
 # folder beside it proves which tool made it (node_modules next to
 # package.json, target next to Cargo.toml or pom.xml). Names alone prove
 # nothing: a hand-written build/ or vendor/ looks the same. Every candidate is
-# then probed for authored content (a .git inside, Anchor keypairs, files git
-# tracks), for a process working in its project, and for activity in the last
-# seven days. A probe that cannot finish never counts as "safe".
+# then probed for authored content (a .git inside, Anchor keypairs, Terraform
+# state, files git tracks or reports as new), for a process working in its
+# project, and for activity in the folder or its project in the last seven
+# days. A probe that cannot finish never counts as "safe".
 #
 # Rules follow Mole CLI (macOS) lib/clean/purge_shared.sh and project.sh, and
 # kondo's and npkill's target lists (docs/oss-research.md), re-implemented for
@@ -20,13 +21,18 @@ if [[ -n "${MOLE_PURGE_LOADED:-}" ]]; then
 fi
 readonly MOLE_PURGE_LOADED=1
 
-MOLE_PURGE_CONFIG_FILE="$MOLE_CONFIG_HOME/mole/purge_paths"
+MOLE_PURGE_CONFIG_FILE="$MOLE_CONFIG_HOME/vole/purge_paths"
 readonly MOLE_PURGE_MIN_AGE_DAYS=7
 readonly MOLE_PURGE_MAX_DEPTH=6
 # Seconds: one root's walk, one candidate's content probe, one size. Plain
 # globals, not read from the environment: a tuning variable is a setting.
 MOLE_PURGE_WALK_TIMEOUT=120
 MOLE_PURGE_PROBE_TIMEOUT=20
+
+# mole_purge_timed <seconds> <command...>: one bounded helper that starts no
+# children of its own. --foreground keeps it in this process group, so Ctrl-C
+# and the app's Cancel end it at once instead of waiting for the limit.
+mole_purge_timed() { LC_ALL=C LANG=C timeout --foreground "$@"; }
 
 # name|evidence beside it (any one; *.ext is a glob in the project folder;
 # "tag" means the folder carries its own CACHEDIR.TAG instead).
@@ -86,6 +92,38 @@ mole_purge_is_home_sync_folder() {
             return 0
             ;;
     esac
+    return 1
+}
+
+# Where the home's sync folders that are links (~/Dropbox on a bigger disk)
+# really are: the resolved path need not hold the service's name. Filled for
+# automatic roots only.
+MOLE_PURGE_SYNC_TARGETS=()
+mole_purge_load_sync_targets() {
+    local entry real
+    MOLE_PURGE_SYNC_TARGETS=()
+    for entry in "$HOME"/*; do
+        [[ -L "$entry" ]] || continue
+        mole_purge_is_home_sync_folder "${entry##*/}" || continue
+        IFS= read -r -d '' real < <(readlink -ez -- "$entry" 2> /dev/null) || continue
+        [[ -d "$real" ]] && MOLE_PURGE_SYNC_TARGETS+=("$real")
+    done
+    return 0
+}
+
+# 0 when any folder on the resolved path $1 is a cloud sync folder. Below the
+# home only the part under it counts: a user may well be called Box.
+mole_purge_in_sync_folder() {
+    local rest="$1" home_real="$2" part
+    for part in "${MOLE_PURGE_SYNC_TARGETS[@]+"${MOLE_PURGE_SYNC_TARGETS[@]}"}"; do
+        [[ "$rest" == "$part" || "$rest" == "$part/"* ]] && return 0
+    done
+    rest="${rest#"$home_real"/}"
+    while [[ -n "$rest" ]]; do
+        part="${rest%%/*}"
+        if [[ "$rest" == */* ]]; then rest="${rest#*/}"; else rest=""; fi
+        mole_purge_is_home_sync_folder "$part" && return 0
+    done
     return 1
 }
 
@@ -197,23 +235,52 @@ mole_purge_shape_ok() {
         # .NET writes bin/Debug or bin/Release; any other bin/ is a project's
         # scripts.
         bin) [[ -d "$path/Debug" || -d "$path/Release" ]] ;;
+        # Cargo and Maven never write a project file or src/ at the top of
+        # their output; a workspace member somebody named "target" has both.
+        # Outside a repository nothing else can tell, so there the tool's own
+        # marks must be in it.
+        target)
+            [[ ! -e "$path/Cargo.toml" && ! -e "$path/pom.xml" && ! -d "$path/src" ]] || return 1
+            mole_purge_git_top "${path%/*}" > /dev/null || mole_purge_target_made_by_tool "$path"
+            ;;
+        # Any text can follow cmake-build-; only a build tree has CMake's cache.
+        cmake-build-*) [[ -f "$path/CMakeCache.txt" && ! -L "$path/CMakeCache.txt" ]] ;;
         *) return 0 ;;
     esac
+}
+
+# 0 when target/ holds what the tool beside it writes there on every build.
+mole_purge_target_made_by_tool() {
+    local path="$1" project="${1%/*}"
+    if [[ -f "$project/Cargo.toml" ]]; then
+        mole_dir_has_cachedir_tag "$path" && return 0
+        [[ -f "$path/.rustc_info.json" && ! -L "$path/.rustc_info.json" ]] && return 0
+    fi
+    [[ -f "$project/pom.xml" ]] || return 1
+    [[ -d "$path/classes" || -d "$path/maven-status" || -d "$path/maven-archiver" ]]
 }
 
 # Project roots to scan, physical, into MOLE_PURGE_ROOTS: the config file
 # when it lists any path, else the defaults that exist plus home folders that
 # hold a project within two levels. A root inside another root is dropped (the
-# outer walk covers it). Returns 2 when the config file cannot be read.
+# outer walk covers it). Returns 2 when the config file cannot be read, and 3
+# when it lists something but no line is a usable folder path: the user meant
+# to narrow the scan, so falling back to automatic folders would remove from
+# places they left out. Lines that were skipped are in MOLE_PURGE_BAD_LINES.
 MOLE_PURGE_ROOTS=()
 MOLE_PURGE_ROOTS_FROM_CONFIG=false
+MOLE_PURGE_BAD_LINES=()
 mole_purge_load_roots() {
     local line path real home_real
     local -a roots=() kept=()
     MOLE_PURGE_ROOTS=()
     MOLE_PURGE_ROOTS_FROM_CONFIG=false
+    MOLE_PURGE_BAD_LINES=()
+    MOLE_PURGE_SYNC_TARGETS=()
     local contents
     contents=$(mole_read_optional_config "$MOLE_PURGE_CONFIG_FILE") || return 2
+    # Some editors start a UTF-8 file with a byte order mark.
+    contents="${contents#$'\xef\xbb\xbf'}"
     if [[ -n "$contents" ]]; then
         while IFS= read -r line || [[ -n "$line" ]]; do
             line="${line#"${line%%[![:space:]]*}"}"
@@ -222,14 +289,24 @@ mole_purge_load_roots() {
             [[ "$line" == "~" ]] && line="$HOME"
             # shellcheck disable=SC2088  # A literal ~/ from the file, expanded here.
             [[ "$line" == "~/"* ]] && line="$HOME/${line#"~/"}"
-            [[ "$line" == /* ]] || continue
+            # shellcheck disable=SC2016  # The literal text $HOME, expanded here.
+            case "$line" in
+                '$HOME' | '$HOME/'*) line="$HOME${line#'$HOME'}" ;;
+                '${HOME}' | '${HOME}/'*) line="$HOME${line#'${HOME}'}" ;;
+            esac
+            if [[ "$line" != /* ]]; then
+                MOLE_PURGE_BAD_LINES+=("$line")
+                continue
+            fi
             roots+=("$line")
         done <<< "$contents"
-        [[ ${#roots[@]} -gt 0 ]] && MOLE_PURGE_ROOTS_FROM_CONFIG=true
+        [[ ${#roots[@]} -gt 0 || ${#MOLE_PURGE_BAD_LINES[@]} -gt 0 ]] && MOLE_PURGE_ROOTS_FROM_CONFIG=true
+        [[ ${#roots[@]} -eq 0 && ${#MOLE_PURGE_BAD_LINES[@]} -gt 0 ]] && return 3
     fi
     if [[ "$MOLE_PURGE_ROOTS_FROM_CONFIG" == false ]]; then
+        mole_purge_load_sync_targets
         while IFS= read -r path; do roots+=("$path"); done < <(mole_purge_default_roots)
-        local dir name
+        local dir name hit
         for dir in "$HOME"/*/; do
             dir="${dir%/}"
             [[ -d "$dir" && ! -L "$dir" ]] || continue
@@ -237,13 +314,14 @@ mole_purge_load_roots() {
             [[ "$MOLE_PURGE_NOT_CONTAINERS" == *" $name "* ]] && continue
             mole_purge_is_home_sync_folder "$name" && continue
             mole_purge_target_of "$dir" && continue
-            if mole_c timeout 10 find "$dir" -mindepth 1 -maxdepth 2 -name '.*' -prune -o -type f \
+            # Judged by what find printed: one unreadable folder beside the
+            # projects (a container's data) makes it exit 1 after a match.
+            hit=$(mole_purge_timed 10 find "$dir" -mindepth 1 -maxdepth 2 -name '.*' -prune -o -type f \
                 \( -name package.json -o -name Cargo.toml -o -name go.mod -o -name pyproject.toml \
                 -o -name pom.xml -o -name build.gradle -o -name build.gradle.kts -o -name composer.json \
                 -o -name pubspec.yaml -o -name CMakeLists.txt -o -name build.zig -o -name mix.exs \) \
-                -print -quit 2> /dev/null | grep . > /dev/null; then
-                roots+=("$dir")
-            fi
+                -print -quit 2> /dev/null) || true
+            [[ -n "$hit" ]] && roots+=("$dir")
         done
     fi
     home_real=$(readlink -e -- "$HOME" 2> /dev/null) || home_real="$HOME"
@@ -260,6 +338,10 @@ mole_purge_load_roots() {
         # package.json beside node_modules.
         [[ "$real" == / || "$real" == "$home_real" || "$home_real" == "$real/"* ]] && continue
         mole_purge_protected "$real" && continue
+        # ~/dev may be a link into Dropbox; only a folder the user listed is
+        # scanned there.
+        [[ "$MOLE_PURGE_ROOTS_FROM_CONFIG" == false ]] &&
+            mole_purge_in_sync_folder "$real" "$home_real" && continue
         [[ -n "${seen[$real]:-}" ]] && continue
         seen[$real]=1
         kept+=("$real")
@@ -277,19 +359,24 @@ mole_purge_load_roots() {
 
 # Candidate folders under one physical root, one per line. Matched names are
 # not descended into, dot folders that are not targets are pruned (editor and
-# tool homes), and the walk stays on the root's filesystem. Returns 124 when
+# tool homes), so is a sync folder's real place below an automatic root, and
+# the walk stays on the root's filesystem. Returns 124 when
 # the walk ran out of time (what it found so far is still printed), and
 # preserves signal exits (>=128) or tool failures (125-127).
 mole_purge_walk() {
     local root="$1" name
-    local -a names=()
+    local -a names=() synced=()
+    for name in "${MOLE_PURGE_SYNC_TARGETS[@]+"${MOLE_PURGE_SYNC_TARGETS[@]}"}"; do
+        # By identity: -path would read the name as a pattern.
+        [[ "$name" == "$root/"* ]] && synced+=(-type d -samefile "$name" -prune -o)
+    done
     while IFS='|' read -r name _; do
         [[ ${#names[@]} -gt 0 ]] && names+=(-o)
         names+=(-name "$name")
     done < <(mole_purge_target_table)
     local rc=0
-    mole_c timeout "$MOLE_PURGE_WALK_TIMEOUT" find "$root" -xdev -mindepth 1 -maxdepth "$MOLE_PURGE_MAX_DEPTH" \
-        \( -name $'*\n*' -prune \) -o \
+    mole_purge_timed "$MOLE_PURGE_WALK_TIMEOUT" find "$root" -xdev -mindepth 1 -maxdepth "$MOLE_PURGE_MAX_DEPTH" \
+        "${synced[@]+"${synced[@]}"}" \( -name $'*\n*' -prune \) -o \
         \( -type d \( "${names[@]}" \) -print -prune \) -o \
         \( -name '.*' -prune \) 2> /dev/null || rc=$?
     if [[ $rc -eq 0 || $rc -eq 1 ]]; then
@@ -298,43 +385,129 @@ mole_purge_walk() {
     return "$rc"
 }
 
+# git for one question about a project that may come from anywhere: its own
+# .git/config must not get to run a program (core.fsmonitor, a promisor
+# remote's uploadpack through a lazy fetch), and the index stays untouched. The
+# user's GIT_DIR or GIT_WORK_TREE (a dotfiles repo) must not answer for the
+# project's repository, and in literal mode git reads a :(literal) prefix as
+# filename text, silently matching nothing even for tracked build output.
+mole_purge_git() {
+    env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS \
+        -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR LC_ALL=C LANG=C \
+        GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none GIT_OPTIONAL_LOCKS=0 \
+        timeout --foreground "$MOLE_PURGE_PROBE_TIMEOUT" git -c core.fsmonitor=false "$@"
+}
+
+# mole_purge_git_lists <repo> <ls-files argument...>: 0 when git names at least
+# one file, 1 when it names none, 2 when it failed. Git exits 0 with part of the
+# list when a folder's record is missing, so any complaint counts as a failure.
+mole_purge_git_lists() {
+    local repo="$1" out
+    shift
+    out=$(mole_purge_git -C "$repo" ls-files "$@" 2>&1) || return 2
+    case "$out" in
+        "") return 1 ;;
+        "error: "* | "fatal: "* | "warning: "*) return 2 ;;
+    esac
+    return 0
+}
+
+# 0 when a .gitignore rule names the folder $2 of repository $1 (build/, dist,
+# [Bb]in/, build/*), 1 when none does, 2 when git failed. A rule that ignores
+# everything there (*, plugins/, plugins/*/*) says nothing about this folder:
+# hand-written files fall under it too. The .gitignore a tool puts into its own
+# output (dist/.gitignore holding *) counts. --no-index, since one file added
+# by force makes git call an ignored folder not ignored.
+mole_purge_ignored_by_name() {
+    local repo="$1" rel="$2" rule name="${2##*/}"
+    local -a out=()
+    # Asked about a file in it, so that build/* answers like build/. git exits
+    # 1 when no rule matches. Four fields: file, line, rule, path.
+    mapfile -d '' -t out < <(printf '%s\0' "$rel/x" |
+        {
+            rc=0
+            mole_purge_git -C "$repo" check-ignore --no-index -v -z --stdin 2> /dev/null || rc=$?
+            printf '%s\0' "$rc"
+        })
+    case "${out[-1]:-2}" in
+        0) [[ ${#out[@]} -eq 5 ]] || return 2 ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
+    rule="${out[2]}"
+    [[ "$rule" != '!'* ]] || return 1
+    [[ "${out[0]}" == "$rel/.gitignore" ]] && return 0
+    while [[ "$rule" == */ || "$rule" == *'/*' || "$rule" == *'/**' ]]; do rule="${rule%/*}"; done
+    rule="${rule##*/}"
+    # shellcheck disable=SC2053  # The rule is a glob on purpose.
+    [[ "$rule" == *[[:alnum:]]* && "$name" == $rule ]]
+}
+
 # 0 when files inside $1 hold authored work: a git repository, Solana/Anchor
-# keypairs, or any file git tracks. 1 when the probes finished and found none;
-# 2 when one could not finish (callers treat 2 as "keep"). A .git above the
-# folder that git cannot read (a moved main repository behind a worktree, no
+# keypairs, Terraform state, any file git tracks, or, for the names people also
+# write by hand, any file git reports as new or ignores for another reason than
+# the folder's name. 1 when the probes finished and found none; 2 when one
+# could not finish (callers treat 2 as "keep"). A .git above the folder that
+# git cannot read (a moved main repository behind a worktree, a damaged one, no
 # git installed, "dubious ownership") is 2, never "nothing tracked".
 mole_purge_has_authored() {
-    local path="$1" out rc=0 repo rel n
-    out=$(mole_c timeout "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" \( -name .git -o -name '*-keypair.json' \) -print -quit 2> /dev/null) || rc=$?
+    local path="$1" out rc=0 repo rel project="${1%/*}"
+    # State of a local Terraform backend exists nowhere else. The file of that
+    # name in .terraform/ only names the backend; init writes it again.
+    out=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" \( -name .git -o -name '*-keypair.json' \
+        -o \( \( -name '*.tfstate' -o -name '*.tfstate.*' \) ! -path '*/.terraform/terraform.tfstate' \) \) \
+        -print -quit 2> /dev/null) || rc=$?
     [[ $rc -eq 0 ]] || return 2
     [[ -z "$out" ]] || return 0
     local nearest
-    nearest=$(mole_purge_git_top "${path%/*}") || return 1
-    # A broken metadata link can make Git silently discover the outer
-    # repository. Its index cannot answer for this project.
-    [[ ! -L "$nearest/.git" || -e "$nearest/.git" ]] || return 2
+    nearest=$(mole_purge_git_top "$project") || return 1
     command -v git > /dev/null 2>&1 || return 2
-    # The user's GIT_DIR or GIT_WORK_TREE (a dotfiles repo) must not answer
-    # for the project's own repository.
-    repo=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR LC_ALL=C LANG=C \
-        timeout "$MOLE_PURGE_PROBE_TIMEOUT" git -C "${path%/*}" rev-parse --show-toplevel 2> /dev/null) || return 2
-    repo=$(mole_c timeout "$MOLE_PURGE_PROBE_TIMEOUT" readlink -e -- "$repo" 2> /dev/null) || return 2
+    repo=$(mole_purge_git -C "$project" rev-parse --show-toplevel 2> /dev/null) || return 2
+    repo=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" readlink -e -- "$repo" 2> /dev/null) || return 2
+    # Git passes over a .git it cannot use (a dangling link, an empty HEAD after
+    # a power loss) and answers for the repository around it, whose index knows
+    # nothing about this project.
+    nearest=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" readlink -e -- "$nearest" 2> /dev/null) || return 2
+    [[ "$repo" == "$nearest" ]] || return 2
     rel="${path#"$repo"/}"
     [[ "$rel" != "$path" && -n "$rel" ]] || return 2
     rc=0
-    # In literal mode Git reads the :(literal) prefix as filename text,
-    # silently returning no matches even for tracked build output.
-    n=$(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS \
-        -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR LC_ALL=C LANG=C \
-        timeout "$MOLE_PURGE_PROBE_TIMEOUT" git -C "$repo" ls-files -z -- ":(literal)$rel" 2> /dev/null | wc -c) || rc=$?
-    [[ $rc -eq 0 && "$n" =~ ^[0-9]+$ ]] || return 2
-    ((n == 0)) && return 1
-    return 0
+    mole_purge_git_lists "$repo" -- ":(literal)$rel" || rc=$?
+    ((rc == 1)) || return "$rc"
+    case "${path##*/}" in
+        target | cmake-build-*) ;;
+        *) mole_purge_weak_name "$path" || return 1 ;;
+    esac
+    # No tracked file proves nothing yet: source nobody added is new to git
+    # and exists nowhere else, while build output is in .gitignore.
+    rc=0
+    mole_purge_git_lists "$repo" --others --exclude-standard -- ":(literal)$rel" || rc=$?
+    ((rc == 1)) || return "$rc"
+    # Every file in it is ignored. That marks build output only when the rule
+    # is about this folder.
+    rc=0
+    mole_purge_ignored_by_name "$repo" "$rel" || rc=$?
+    if ((rc == 1)); then
+        out=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" ! -type d -print -quit 2> /dev/null) || return 2
+        [[ -n "$out" ]] && return 0
+        return 1
+    fi
+    ((rc == 0)) || return 2
+    # A project nobody added, in a repository that has files (a release
+    # unpacked beside one's own code): the rule was not written for it.
+    [[ "$project" != "$repo" ]] || return 1
+    rc=0
+    mole_purge_git_lists "$repo" -- ":(literal)${project#"$repo"/}" || rc=$?
+    ((rc == 1)) || return "$((rc == 0 ? 1 : 2))"
+    rc=0
+    mole_purge_git_lists "$repo" || rc=$?
+    return "$rc"
 }
 
 # node_modules a package manager can put back: a lockfile beside it and the
 # manager's own install record inside, with no package edits after that record.
-# Ignore Finder view metadata when checking those edits. 0 = keep.
+# Ignore Finder view metadata when checking those edits. 0 = keep, 1 = it can
+# be put back, 2 = the check did not finish.
 mole_purge_node_modules_kept() {
     local path="$1" project="${1%/*}" pair lock record marker="" out rc=0
     for pair in package-lock.json:.package-lock.json npm-shrinkwrap.json:.package-lock.json \
@@ -353,10 +526,10 @@ mole_purge_node_modules_kept() {
     vite_pat=$(printf '%s' "$path/.vite" | sed 's/[][*?\\]/\\&/g')
     vite_temp_pat=$(printf '%s' "$path/.vite-temp" | sed 's/[][*?\\]/\\&/g')
     vitest_pat=$(printf '%s' "$path/.vitest-cache" | sed 's/[][*?\\]/\\&/g')
-    out=$(mole_c timeout "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" \
+    out=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" \
         \( -path "$cache_pat" -o -path "$vite_pat" -o -path "$vite_temp_pat" -o -path "$vitest_pat" \) -prune -o \
         -type f ! -name '.DS_Store' -newer "$marker" -print -quit 2> /dev/null) || rc=$?
-    [[ $rc -eq 0 ]] || return 0
+    [[ $rc -eq 0 ]] || return 2
     [[ -n "$out" ]]
 }
 
@@ -376,21 +549,24 @@ mole_purge_refusal() {
     case $rc in
         0) echo "holds tracked or authored files"; return ;;
         1) ;;
-        *) echo "could not be checked in time"; return ;;
+        *) echo "could not be checked"; return ;;
     esac
-    if [[ "${path##*/}" == node_modules ]] && mole_purge_node_modules_kept "$path"; then
-        echo "no lockfile record, or changed after install"
-        return
-    fi
-    echo ok
+    [[ "${path##*/}" == node_modules ]] || { echo ok; return; }
+    rc=0
+    mole_purge_node_modules_kept "$path" || rc=$?
+    case $rc in
+        0) echo "no lockfile record, or changed after install" ;;
+        1) echo ok ;;
+        *) echo "could not be checked" ;;
+    esac
 }
 
 # The user's process ids, minus Mole itself, the shells that started it and
 # Mole's own helpers: a shell sitting in a project folder is not working in
 # it. The walk up stops at the first process that is not a shell, so an editor
 # whose terminal started Mole still counts.
-# mo and mole are Mole's own router, named by its script for comm.
-readonly MOLE_PURGE_SHELLS=" bash zsh fish sh dash ksh mksh nu xonsh tcsh csh elvish mo mole "
+# vole is the router itself, named by its script for comm.
+readonly MOLE_PURGE_SHELLS=" bash zsh fish sh dash ksh mksh nu xonsh tcsh csh elvish vole "
 mole_purge_ppid() {
     local value=""
     mole_proc_status_field "$1" PPid value && printf '%s' "$value"
@@ -489,7 +665,7 @@ mole_purge_proc_listings() {
 
 # Prints the listings, then MOLE_PURGE_HOLDERS_DONE once all of it was read; any
 # other ending leaves the mark out. One process each would cost seconds on a desktop.
-readonly MOLE_PURGE_HOLDERS_DONE="mole-purge-holders-done"
+readonly MOLE_PURGE_HOLDERS_DONE="vole-purge-holders-done"
 mole_purge_proc_holders() {
     set +e
     export LC_ALL=C
@@ -513,6 +689,28 @@ mole_purge_proc_holders() {
 # placed, or the open and mapped files could not all be listed, and then every project counts as busy.
 MOLE_PURGE_PROC_PATHS=()
 MOLE_PURGE_PROC_OK=false
+# The same paths as lookup sets, so a project is not compared with every open
+# file of every process: each path itself, and every folder above one.
+declare -gA MOLE_PURGE_PROC_AT=() MOLE_PURGE_PROC_BELOW=()
+mole_purge_proc_index() {
+    local path dir
+    MOLE_PURGE_PROC_AT=()
+    MOLE_PURGE_PROC_BELOW=()
+    for path in "${MOLE_PURGE_PROC_PATHS[@]+"${MOLE_PURGE_PROC_PATHS[@]}"}"; do
+        # An argument longer than any path can be (a class path) still names the
+        # folders it starts with.
+        if ((${#path} > 4096)); then
+            path="${path:0:4096}"
+        else
+            MOLE_PURGE_PROC_AT[$path]=1
+        fi
+        dir="${path%/*}"
+        while [[ -n "$dir" && -z "${MOLE_PURGE_PROC_BELOW[$dir]:-}" ]]; do
+            MOLE_PURGE_PROC_BELOW[$dir]=1
+            dir="${dir%/*}"
+        done
+    done
+}
 # Resolve path-like arguments against the owning process without probing
 # the filesystem or starting a helper per argument. Keep absolute arguments
 # on the existing fast path. A missing cwd cannot anchor a relative name.
@@ -593,6 +791,7 @@ mole_purge_proc_snapshot() {
     done < <(mole_purge_proc_holders "${pid_dirs[@]+"${pid_dirs[@]}"}")
     # An unfinished answer could hide a holder, and that is a failed snapshot.
     [[ "$finished" == true ]] || return 2
+    mole_purge_proc_index
     MOLE_PURGE_PROC_OK=true
     return 0
 }
@@ -614,58 +813,84 @@ mole_purge_is_project_dir() {
 # (a dev server started at a monorepo's top), or when the snapshot could not
 # be taken. A folder that only holds projects (~/www) never makes them busy.
 mole_purge_project_busy() {
-    local project="$1" root="$2" path d
+    local project="$1" root="$2" d
     [[ "$MOLE_PURGE_PROC_OK" == true ]] || return 0
-    local -a above=() workspaces=()
+    [[ -n "${MOLE_PURGE_PROC_AT[$project]:-}${MOLE_PURGE_PROC_BELOW[$project]:-}" ]] && return 0
     d="${project%/*}"
     while [[ "$d" == "$root" || "$d" == "$root/"* ]]; do
-        mole_purge_is_project_dir "$d" && above+=("$d")
+        [[ -n "${MOLE_PURGE_PROC_AT[$d]:-}" ]] && mole_purge_is_project_dir "$d" && return 0
         # A JS workspace links its packages into each other's node_modules,
         # so a process anywhere in it may use any package's dependencies.
-        if [[ -f "$d/pnpm-workspace.yaml" || -f "$d/lerna.json" || -f "$d/nx.json" || -f "$d/turbo.json" ]] ||
-            { [[ -f "$d/package.json" ]] && grep -q '"workspaces"' "$d/package.json" 2> /dev/null; }; then
-            workspaces+=("$d")
+        if [[ -n "${MOLE_PURGE_PROC_BELOW[$d]:-}" ]] &&
+            { [[ -f "$d/pnpm-workspace.yaml" || -f "$d/lerna.json" || -f "$d/nx.json" || -f "$d/turbo.json" ]] ||
+                { [[ -f "$d/package.json" ]] && grep -q '"workspaces"' "$d/package.json" 2> /dev/null; }; }; then
+            return 0
         fi
         [[ "$d" == "$root" ]] && break
         d="${d%/*}"
     done
-    for path in "${MOLE_PURGE_PROC_PATHS[@]+"${MOLE_PURGE_PROC_PATHS[@]}"}"; do
-        [[ "$path" == "$project" || "$path" == "$project/"* ]] && return 0
-        for d in "${above[@]+"${above[@]}"}"; do
-            [[ "$path" == "$d" ]] && return 0
-        done
-        for d in "${workspaces[@]+"${workspaces[@]}"}"; do
-            [[ "$path" == "$d/"* ]] && return 0
-        done
-    done
     return 1
 }
 
-# Activity: prints recent, old or unknown. Use the last seven days of changes
-# to the folder and its contents, excluding timestamps on Finder metadata files.
-mole_purge_activity() {
+# Whether files of project folder $1 itself changed in the last seven days,
+# into MOLE_PURGE_PROJECT_ACTIVITY[$1]: recent, old or unknown. Installing
+# leaves node_modules' times alone while its project is edited every day. Git's
+# own files (an editor fetches in the background) and the folders only a tool
+# writes are skipped; a folder this user cannot open holds none of their edits.
+# The answer is kept until a caller empties the array, since one project often
+# has several candidates.
+declare -gA MOLE_PURGE_PROJECT_ACTIVITY=()
+mole_purge_project_activity() {
+    local project="$1" name out rc=0 state=old
+    [[ -z "${MOLE_PURGE_PROJECT_ACTIVITY[$project]:-}" ]] || return 0
+    local -a pruned=(-name .git)
+    while IFS='|' read -r name _; do
+        mole_purge_weak_name "$name" || pruned+=(-o -name "$name")
+    done < <(mole_purge_target_table)
+    out=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" find "$project" -xdev -mindepth 1 \
+        \( -type d \( "${pruned[@]}" -o ! -readable -o ! -executable \) -prune \) -o \
+        \( -type f ! -name '.DS_Store' -mtime "-$MOLE_PURGE_MIN_AGE_DAYS" -print -quit \) 2> /dev/null) || rc=$?
+    if [[ -n "$out" ]]; then
+        state=recent
+    elif [[ $rc -ne 0 ]]; then
+        state=unknown
+    fi
+    MOLE_PURGE_PROJECT_ACTIVITY[$project]="$state"
+}
+
+# Activity of candidate $1 into MOLE_PURGE_ACTIVITY: recent, old or unknown.
+# Changes in the last seven days to the folder and its contents count, Finder
+# metadata files excluded, and then those to the project around it.
+MOLE_PURGE_ACTIVITY=""
+mole_purge_activity_of() {
     local path="$1" mtime now out rc=0
-    mtime=$(stat -c %Y -- "$path" 2> /dev/null) || { echo unknown; return; }
+    MOLE_PURGE_ACTIVITY=unknown
+    mtime=$(stat -c %Y -- "$path" 2> /dev/null) || return 0
     now=$(date +%s)
     if (((now - mtime) < MOLE_PURGE_MIN_AGE_DAYS * 86400)); then
-        echo recent
-        return
+        MOLE_PURGE_ACTIVITY=recent
+        return 0
     fi
-    out=$(mole_c timeout "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" \
+    out=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" find "$path" \
         ! \( -type f -name '.DS_Store' \) -mtime "-$MOLE_PURGE_MIN_AGE_DAYS" -print -quit 2> /dev/null) || rc=$?
-    if [[ $rc -ne 0 ]]; then
-        echo unknown
-    elif [[ -n "$out" ]]; then
-        echo recent
-    else
-        echo old
+    [[ $rc -eq 0 ]] || return 0
+    if [[ -n "$out" ]]; then
+        MOLE_PURGE_ACTIVITY=recent
+        return 0
     fi
+    mole_purge_project_activity "${path%/*}"
+    MOLE_PURGE_ACTIVITY="${MOLE_PURGE_PROJECT_ACTIVITY[${path%/*}]}"
+}
+
+mole_purge_activity() {
+    mole_purge_activity_of "$1"
+    echo "$MOLE_PURGE_ACTIVITY"
 }
 
 # Size in KB, or empty when du could not finish.
 mole_purge_size_kb() {
     local kb
-    kb=$(mole_c timeout "$MOLE_PURGE_PROBE_TIMEOUT" du -skx -- "$1" 2> /dev/null | awk 'NR==1 {print $1}') || kb=""
+    kb=$(mole_purge_timed "$MOLE_PURGE_PROBE_TIMEOUT" du -skx -- "$1" 2> /dev/null | awk 'NR==1 {print $1}') || kb=""
     [[ "$kb" =~ ^[0-9]+$ ]] && printf '%s' "$kb"
     return 0
 }

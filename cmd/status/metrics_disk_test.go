@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -193,12 +194,80 @@ func TestTrashSizeCountsXDGTrashFiles(t *testing.T) {
 	if err := os.MkdirAll(files, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if size, approx := scanTrashSize(); size != 0 || approx {
+		t.Fatalf("empty Trash = %d, %v; want 0, false", size, approx)
+	}
 	if err := os.WriteFile(filepath.Join(files, "a.bin"), make([]byte, 1500), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// The second name of a hard-linked file takes no more space.
+	if err := os.Link(filepath.Join(files, "a.bin"), filepath.Join(files, "b.bin")); err != nil {
+		t.Fatal(err)
+	}
+	want := diskUse(t, filepath.Join(files, "a.bin"))
 	size, approx := scanTrashSize()
-	if size != 1500 || approx {
-		t.Fatalf("scanTrashSize() = %d, %v; want 1500, false", size, approx)
+	if size != want || approx {
+		t.Fatalf("scanTrashSize() = %d, %v; want %d, false", size, approx, want)
+	}
+}
+
+// diskUse sums the allocated blocks of exactly these paths.
+func diskUse(t *testing.T, paths ...string) uint64 {
+	t.Helper()
+	var total uint64
+	for _, path := range paths {
+		var stat syscall.Stat_t
+		if err := syscall.Lstat(path, &stat); err != nil {
+			t.Fatal(err)
+		}
+		total += uint64(stat.Blocks) * 512
+	}
+	return total
+}
+
+func TestCollectDisksKeepsRootFirstPastTheCap(t *testing.T) {
+	origPartitions, origUsage := diskPartitionsFunc, diskUsageFunc
+	t.Cleanup(func() { diskPartitionsFunc, diskUsageFunc = origPartitions, origUsage })
+	sizes := map[string]uint64{"/": 100 << 30, "/data": 4 << 40, "/home": 2 << 40, "/mnt/x": 1 << 40}
+	diskPartitionsFunc = func(bool) ([]disk.PartitionStat, error) {
+		return []disk.PartitionStat{
+			{Device: "/dev/sda1", Mountpoint: "/data", Fstype: "ext4"},
+			{Device: "/dev/sdb1", Mountpoint: "/home", Fstype: "ext4"},
+			{Device: "/dev/sdc1", Mountpoint: "/mnt/x", Fstype: "ext4"},
+			{Device: "/dev/sdd1", Mountpoint: "/", Fstype: "ext4"},
+		}, nil
+	}
+	diskUsageFunc = func(path string) (*disk.UsageStat, error) {
+		size := sizes[path]
+		return &disk.UsageStat{Path: path, Total: size, Used: size / 2, Free: size / 4, UsedPercent: 66}, nil
+	}
+	got, err := collectDisks()
+	if err != nil || len(got) != 3 || got[0].Mount != "/" || got[1].Mount != "/data" || got[2].Mount != "/home" {
+		t.Fatalf("collectDisks() = %+v, %v; want /, /data, /home", got, err)
+	}
+	if got[0].Available != 25<<30 {
+		t.Fatalf("Available = %d, want the space statfs reports as free to users", got[0].Available)
+	}
+}
+
+// A full pass begins 100ms or more before it reads the disk counters. The rate
+// must use the time of the reads, not the time the pass began.
+func TestDiskRateUsesTheTimeOfTheCounterRead(t *testing.T) {
+	origCounters, origRoot := diskIOCountersFunc, sysRoot
+	t.Cleanup(func() { diskIOCountersFunc, sysRoot = origCounters, origRoot })
+	sysRoot = writeTree(t, map[string]string{"sys/block/sda/size": "1"})
+	now := time.Unix(1000, 0)
+	var written uint64
+	diskIOCountersFunc = func() (map[string]disk.IOCountersStat, error) {
+		now = now.Add(500 * time.Millisecond)
+		written += 1 << 20
+		return map[string]disk.IOCountersStat{"sda": {WriteBytes: written}}, nil
+	}
+	c := &Collector{}
+	clock := func() time.Time { return now }
+	c.collectDiskIO(clock)
+	if got := c.collectDiskIO(clock); got.WriteRate != 2 {
+		t.Fatalf("WriteRate = %v, want 2 MB/s for 1 MiB in 0.5s", got.WriteRate)
 	}
 }
 
@@ -248,6 +317,7 @@ func TestScanTrashSizeReportsIncompleteRead(t *testing.T) {
 	trash := filepath.Join(data, "Trash", "files")
 	hidden := filepath.Join(trash, "hidden")
 
+	visible, file := filepath.Join(trash, "visible"), filepath.Join(hidden, "file")
 	check := func(wantSize uint64, wantApprox bool) {
 		t.Helper()
 		size, approx := scanTrashSize()
@@ -268,7 +338,9 @@ func TestScanTrashSizeReportsIncompleteRead(t *testing.T) {
 	if err := os.Symlink(hidden, filepath.Join(trash, "alias")); err != nil {
 		t.Fatal(err)
 	}
-	check(15, false)
+	complete := diskUse(t, hidden, visible, file, filepath.Join(trash, "alias"))
+	unreadable := complete - diskUse(t, file)
+	check(complete, false)
 
 	t.Cleanup(func() {
 		if err := os.Chmod(trash, 0o700); err != nil {
@@ -284,7 +356,7 @@ func TestScanTrashSizeReportsIncompleteRead(t *testing.T) {
 	if _, err := os.ReadDir(hidden); !errors.Is(err, os.ErrPermission) {
 		t.Skip("file system or user permits reading a mode-000 directory")
 	}
-	check(8, true)
+	check(unreadable, true)
 	if err := os.Chmod(trash, 0); err != nil {
 		t.Fatal(err)
 	}

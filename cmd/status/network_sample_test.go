@@ -18,7 +18,7 @@ func TestNetworkRatesAcrossLongWatchIntervals(t *testing.T) {
 	ioCountersFunc = func(bool) ([]net.IOCountersStat, error) { return stats, nil }
 
 	c.lastNetIPAt = base
-	c.collectNetwork(base)
+	c.collectNetwork(at(base))
 	for tick := 1; tick <= 2; tick++ {
 		now := base.Add(time.Duration(tick) * 90 * time.Second)
 		c.lastNetIPAt = now
@@ -29,7 +29,7 @@ func TestNetworkRatesAcrossLongWatchIntervals(t *testing.T) {
 		} else {
 			stats = append(stats, net.IOCountersStat{Name: "en1", BytesRecv: 900 * mib})
 		}
-		got := c.collectNetwork(now)
+		got := c.collectNetwork(at(now))
 		if len(got) != 1 || got[0].Name != "en0" || got[0].RxRateMBs != 1 || got[0].TxRateMBs != 2 {
 			t.Errorf("tick %d: want only en0 at 1 MiB/s down and 2 MiB/s up, got %+v", tick, got)
 		}
@@ -63,7 +63,7 @@ func TestNetworkRatesUseEachInterfacesLastSample(t *testing.T) {
 			var err error
 			ioCountersFunc = func(bool) ([]net.IOCountersStat, error) { return stats, err }
 			stats = []net.IOCountersStat{interfaceStats(primary, 10, 20), interfaceStats(peer, 100, 100)}
-			initial := c.collectNetwork(base)
+			initial := c.collectNetwork(at(base))
 			if len(initial) != 2 || initial[0].RxRateMBs != 0 || initial[1].RxRateMBs != 0 {
 				t.Fatalf("initial sample should establish a baseline: %+v", initial)
 			}
@@ -74,7 +74,7 @@ func TestNetworkRatesUseEachInterfacesLastSample(t *testing.T) {
 			if tc.fail {
 				err = errors.New("synthetic collection error")
 			}
-			middle := c.collectNetwork(base.Add(time.Second))
+			middle := c.collectNetwork(at(base.Add(time.Second)))
 			if tc.fail && len(middle) != 0 {
 				t.Fatalf("failed collection should have no rows: %+v", middle)
 			}
@@ -87,7 +87,7 @@ func TestNetworkRatesUseEachInterfacesLastSample(t *testing.T) {
 			stats = []net.IOCountersStat{interfaceStats(primary, rx, tx), interfaceStats(peer, 104, 106)}
 			stats = append(stats, interfaceStats("en2", 8192, 4096))
 			rates := make(map[string]NetworkStatus)
-			for _, row := range c.collectNetwork(base.Add(2 * time.Second)) {
+			for _, row := range c.collectNetwork(at(base.Add(2 * time.Second))) {
 				rates[row.Name] = row
 			}
 			if len(rates) != 2 {
@@ -100,7 +100,7 @@ func TestNetworkRatesUseEachInterfacesLastSample(t *testing.T) {
 				t.Errorf("returning interface rates = (%g, %g), want (%g, %g)", got.RxRateMBs, got.TxRateMBs, wantRx, wantTx)
 			}
 			stats = []net.IOCountersStat{interfaceStats("en2", 8193, 4098)}
-			next := c.collectNetwork(base.Add(3 * time.Second))
+			next := c.collectNetwork(at(base.Add(3 * time.Second)))
 			if len(next) != 1 || next[0].Name != "en2" || next[0].RxRateMBs != 1 || next[0].TxRateMBs != 2 {
 				t.Fatalf("new interface's second sample = %+v", next)
 			}

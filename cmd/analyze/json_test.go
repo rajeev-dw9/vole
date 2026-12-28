@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func TestPerformScanForJSONIncludesAllEntriesAndLargeFiles(t *testing.T) {
 		t.Fatalf("write huge file: %v", err)
 	}
 
-	result := performScanForJSON(root, false)
+	result := performScanForJSON(root, false, scanCacheReuse)
 
 	if result.Overview {
 		t.Fatalf("expected non-overview JSON result")
@@ -112,7 +113,7 @@ func TestPerformOverviewScanForJSONSchemaWithInjectedEntries(t *testing.T) {
 		Path:  root,
 		IsDir: true,
 		Size:  -1,
-	}})
+	}}, scanCacheReuse)
 
 	if result.Path != "/" || !result.Overview {
 		t.Fatalf("unexpected overview identity: path=%q overview=%v", result.Path, result.Overview)
@@ -144,6 +145,9 @@ func TestOverviewJSONTotalCountsCoveredRowsOnce(t *testing.T) {
 	// network share below Home that du leaves out 30 and the sibling 20.
 	if got := overviewTotalSize(rows); got != 550 {
 		t.Fatalf("expected each covered row once, total 550, got %d", got)
+	}
+	if got := overviewCoveredRows(rows); !slices.Equal(got, []bool{false, false, true, true, false, false}) {
+		t.Fatalf("covered rows = %v; want the two that lie in another row", got)
 	}
 	// With no User Cache row the Hugging Face row is the only measurement of
 	// that folder, since Home leaves ~/.cache out.
@@ -181,7 +185,7 @@ func TestOverviewJSONTotalKeepsAShareBelowALinkedHome(t *testing.T) {
 	}
 }
 
-func TestFoldedDirectoryFileCountKeepsDUSize(t *testing.T) {
+func TestFoldedDirectoryCountsFilesAndAllocatedBytes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := t.TempDir()
 	folded := filepath.Join(root, "node_modules")
@@ -204,12 +208,9 @@ func TestFoldedDirectoryFileCountKeepsDUSize(t *testing.T) {
 	if err := os.Symlink(original, filepath.Join(folded, "symlink")); err != nil {
 		t.Fatal(err)
 	}
-	beginScanMounts(root)
-	wantSize, err := getDirectorySizeFromDu(context.Background(), folded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := performScanForJSON(root, false)
+	// The hardlinked file counts once, as in a folder that is not folded.
+	wantSize := allocatedSize(t, original, filepath.Join(folded, "nested", "child"))
+	got := performScanForJSON(root, false, scanCacheReuse)
 	if got.TotalFiles != 3 || got.TotalSize != wantSize || got.ScanStatus != scanComplete {
 		t.Fatalf("JSON files=%d size=%d state=%v, want 3 files, %d B and complete", got.TotalFiles, got.TotalSize, got.ScanStatus, wantSize)
 	}

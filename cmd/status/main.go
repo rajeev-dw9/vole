@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -79,6 +80,8 @@ type statusBodyCache struct {
 	catHidden     bool
 	errMessage    string
 	body          string
+	hideMole      bool // the animal did not fit with this body
+	needHeight    int  // > 0: nothing fits; the rows the smallest layout takes
 }
 
 // padViewToHeight ensures the rendered frame always overwrites the full
@@ -114,8 +117,8 @@ func processWatchOptionsFromFlags() ProcessWatchOptions {
 }
 
 func validateFlags() error {
-	if *procCPUThreshold < 0 {
-		return fmt.Errorf("--proc-cpu-threshold must be >= 0")
+	if *procCPUThreshold < 0 || math.IsNaN(*procCPUThreshold) || math.IsInf(*procCPUThreshold, 0) {
+		return fmt.Errorf("--proc-cpu-threshold must be a finite number >= 0")
 	}
 	if *procCPUWindow <= 0 {
 		return fmt.Errorf("--proc-cpu-window must be > 0")
@@ -199,6 +202,10 @@ func (m model) View() tea.View {
 	return view
 }
 
+// primaryCards are CPU, Memory and Disk. A window too short even for these gets
+// the resize message.
+const primaryCards = 3
+
 func (m model) renderView() string {
 	if !m.schedule.hasSnapshot {
 		return "Loading..."
@@ -209,63 +216,15 @@ func (m model) renderView() string {
 		termWidth = 80
 	}
 
-	header, mole := renderHeader(m.metrics, m.errMessage, m.animFrame, termWidth, m.catHidden)
 	alertBar := renderProcessAlertBar(
 		m.metrics.ProcessAlerts,
 		m.metrics.ProcessStale,
 		m.metrics.ProcessCollectedAt,
 		termWidth,
 	)
-
-	// Fast path for cat-animation ticks: cards, alert bar, and terminal size
-	// stay fixed across frames, so reuse cached rendered card body.
-	if m.bodyCache != nil && m.bodyCache.valid &&
-		m.bodyCache.rev == m.metricsRev &&
-		m.bodyCache.width == termWidth &&
-		m.bodyCache.height == m.height &&
-		m.bodyCache.cpuCores == m.cpuCores &&
-		m.bodyCache.fullCollected == m.fullCollected &&
-		m.bodyCache.catHidden == m.catHidden &&
-		m.bodyCache.errMessage == m.errMessage {
-		parts := []string{header}
-		if alertBar != "" {
-			parts = append(parts, alertBar)
-		}
-		if mole != "" {
-			parts = append(parts, mole)
-		}
-		parts = append(parts, m.bodyCache.body)
-		output := lipgloss.JoinVertical(lipgloss.Left, parts...)
-		if m.height > 0 && lipgloss.Height(output) > m.height {
-			output = renderTerminalTooSmall(termWidth, m.height)
-		}
-		return padViewToHeight(output, m.height)
-	}
-
-	buildBody := func(cpuCores int) string {
-		if termWidth <= 80 {
-			cardWidth := termWidth
-			if cardWidth > 2 {
-				cardWidth -= 2
-			}
-			cards := buildCards(m.metrics, cardWidth, cpuCores, m.fullCollected)
-
-			rendered := make([]string, 0, len(cards)*2)
-			for i, c := range cards {
-				if i > 0 {
-					rendered = append(rendered, "")
-				}
-				rendered = append(rendered, renderCard(c, cardWidth))
-			}
-			return lipgloss.JoinVertical(lipgloss.Left, rendered...)
-		}
-		cardWidth := max(24, termWidth/2-4)
-		cards := buildCards(m.metrics, cardWidth, cpuCores, m.fullCollected)
-		return renderTwoColumns(cards, termWidth)
-	}
-
-	assembleOutput := func(cardBody string) string {
+	assembleOutput := func(cardBody string, hideMole bool) string {
 		// Combine header, mole, and cards with consistent spacing
+		header, mole := renderHeader(m.metrics, m.errMessage, m.animFrame, termWidth, hideMole)
 		parts := []string{header}
 		if alertBar != "" {
 			parts = append(parts, alertBar)
@@ -277,22 +236,84 @@ func (m model) renderView() string {
 		return lipgloss.JoinVertical(lipgloss.Left, parts...)
 	}
 
-	// Every extra core is another card row, and the frame has no scrollback: on
-	// a 20-core host "all" adds ~18 lines and pushes the lower cards off a short
-	// window. Step the preference back down until the frame fits; the stored
-	// preference is untouched, so a taller window gets it back.
-	cpuCores := m.cpuCores
-	body := buildBody(cpuCores)
-	output := assembleOutput(body)
-	for m.height > 0 && lipgloss.Height(output) > m.height && cpuCores != cpuCoresCycle[0] {
-		cpuCores = smallerCPUCores(cpuCores)
-		body = buildBody(cpuCores)
-		output = assembleOutput(body)
+	// Fast path for cat-animation ticks: cards, alert bar, and terminal size
+	// stay fixed across frames, so reuse cached rendered card body.
+	if m.bodyCache != nil && m.bodyCache.valid &&
+		m.bodyCache.rev == m.metricsRev &&
+		m.bodyCache.width == termWidth &&
+		m.bodyCache.height == m.height &&
+		m.bodyCache.cpuCores == m.cpuCores &&
+		m.bodyCache.fullCollected == m.fullCollected &&
+		m.bodyCache.catHidden == m.catHidden &&
+		m.bodyCache.errMessage == m.errMessage {
+		if m.bodyCache.needHeight > 0 {
+			return padViewToHeight(renderTerminalTooSmall(termWidth, m.height, m.bodyCache.needHeight), m.height)
+		}
+		return padViewToHeight(assembleOutput(m.bodyCache.body, m.bodyCache.hideMole), m.height)
 	}
-	// Still taller than the window with the fewest core rows: the terminal
-	// clips the frame from the top, hiding the heading, so say so instead.
-	if m.height > 0 && lipgloss.Height(output) > m.height {
-		output = renderTerminalTooSmall(termWidth, m.height)
+
+	cpuCores := m.cpuCores
+	hideMole := m.catHidden
+	twoColumns := termWidth > 80
+	droppedCards := 0
+	cardCount := 0
+
+	var body, output string
+	render := func() {
+		// Two columns also fit a standard 80-column window, just not by default.
+		cardWidth := max(24, termWidth/2-4)
+		if !twoColumns {
+			cardWidth = termWidth
+			if cardWidth > 2 {
+				cardWidth -= 2
+			}
+		}
+		cards := buildCards(m.metrics, cardWidth, cpuCores, m.fullCollected)
+		cardCount = len(cards)
+		cards = cards[:max(cardCount-droppedCards, 0)]
+		if twoColumns {
+			body = renderTwoColumns(cards, termWidth)
+		} else {
+			rendered := make([]string, 0, len(cards)*2)
+			for i, c := range cards {
+				if i > 0 {
+					rendered = append(rendered, "")
+				}
+				rendered = append(rendered, renderCard(c, cardWidth))
+			}
+			body = lipgloss.JoinVertical(lipgloss.Left, rendered...)
+		}
+		output = assembleOutput(body, hideMole)
+	}
+	tooTall := func() bool { return m.height > 0 && lipgloss.Height(output) > m.height }
+
+	// The frame has no scrollback, so a short window gives up the least useful
+	// rows first: extra cores (on a 20-core host "all" adds ~18 lines), the
+	// animal, the single column, then cards from the end. The stored preferences
+	// are untouched, so a taller window gets everything back.
+	render()
+	for tooTall() && cpuCores != cpuCoresCycle[0] {
+		cpuCores = smallerCPUCores(cpuCores)
+		render()
+	}
+	if tooTall() && !hideMole {
+		hideMole = true
+		render()
+	}
+	if tooTall() && !twoColumns && termWidth >= twoColumnsMinWidth {
+		twoColumns = true
+		render()
+	}
+	for tooTall() && cardCount-droppedCards > primaryCards {
+		droppedCards++
+		render()
+	}
+	// Still taller than the window: the terminal clips the frame from the top,
+	// hiding the heading, so say so instead.
+	needHeight := 0
+	if tooTall() {
+		needHeight = lipgloss.Height(output)
+		output = renderTerminalTooSmall(termWidth, m.height, needHeight)
 	}
 	if m.bodyCache != nil {
 		m.bodyCache.valid = true
@@ -304,6 +325,8 @@ func (m model) renderView() string {
 		m.bodyCache.catHidden = m.catHidden
 		m.bodyCache.errMessage = m.errMessage
 		m.bodyCache.body = body
+		m.bodyCache.hideMole = hideMole
+		m.bodyCache.needHeight = needHeight
 	}
 	return padViewToHeight(output, m.height)
 }
@@ -403,7 +426,7 @@ func parseWatchInterval(raw string) (time.Duration, error) {
 // usageText is the help every other Mole subcommand prints by hand. The Go flag
 // package would otherwise render "Usage of /usr/local/bin/status-go:", naming a
 // bundled binary the user never typed, so the text is written out here instead.
-const usageText = `Usage: mo status [OPTIONS]
+const usageText = `Usage: vole status [OPTIONS]
 
 Monitor system health. Without options it opens the interactive dashboard, and
 switches to a single JSON snapshot when stdout is not a terminal.
@@ -418,9 +441,9 @@ Options:
   -h, --help                      Show this help message
 
 Examples:
-  mo status                       Interactive dashboard
-  mo status --json                One machine-readable snapshot
-  mo status --watch --interval 2s Continuous NDJSON stream
+  vole status                       Interactive dashboard
+  vole status --json                One machine-readable snapshot
+  vole status --watch --interval 2s Continuous NDJSON stream
 `
 
 // parseArgs applies Mole's CLI conventions to the flag package: help goes to
@@ -428,7 +451,7 @@ Examples:
 // every bash subcommand does, rather than the flag package's stderr-and-2.
 // It returns the exit code and whether main should keep running.
 func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
-	flag.CommandLine.Init("mo status", flag.ContinueOnError)
+	flag.CommandLine.Init("vole status", flag.ContinueOnError)
 	// Parse must not print: this function decides which stream each message
 	// belongs on, and the default handler writes usage to stderr for both.
 	flag.CommandLine.SetOutput(io.Discard)
@@ -445,13 +468,13 @@ func parseArgs(args []string, stdout, stderr io.Writer) (int, bool) {
 		return 0, false
 	case err != nil:
 		_, _ = fmt.Fprintln(stderr, err)
-		_, _ = fmt.Fprintln(stderr, "Use 'mo status --help' for usage information")
+		_, _ = fmt.Fprintln(stderr, "Use 'vole status --help' for usage information")
 		return 1, false
 	}
 
 	if err := validateFlags(); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
-		_, _ = fmt.Fprintln(stderr, "Use 'mo status --help' for usage information")
+		_, _ = fmt.Fprintln(stderr, "Use 'vole status --help' for usage information")
 		return 1, false
 	}
 	return 0, true
@@ -466,11 +489,10 @@ func main() {
 		interval, err := parseWatchInterval(*watchInterval)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			fmt.Fprintln(os.Stderr, "Use 'mo status --help' for usage information")
+			fmt.Fprintln(os.Stderr, "Use 'vole status --help' for usage information")
 			os.Exit(1)
 		}
-		runWatchMode(interval)
-		return
+		os.Exit(runWatchMode(interval))
 	}
 
 	if shouldUseJSONOutput(*jsonOutput, os.Stdout) {

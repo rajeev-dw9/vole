@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // writeTree creates files (relative path to content) under a fresh temp root,
@@ -37,4 +38,9 @@ func findCard(t *testing.T, cards []cardData, title string) cardData {
 	}
 	t.Fatalf("no %q card among %d cards", title, len(cards))
 	return cardData{}
+}
+
+// at is a clock that stands still, for collectors that read one.
+func at(now time.Time) func() time.Time {
+	return func() time.Time { return now }
 }

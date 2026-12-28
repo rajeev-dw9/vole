@@ -1,14 +1,15 @@
 #!/bin/bash
-# Mole CLI (Linux) - entry point: routes subcommands and the main menu.
+# Vole - entry point: routes subcommands and the main menu.
+# A fork of Mole CLI (Linux), https://github.com/tw93/Mole/tree/linux (GPL-3.0).
 
 set -euo pipefail
 
 if [[ "$EUID" -eq 0 ]]; then
-    printf '%s\n' 'Run Mole without sudo; it asks for sudo itself when a step needs it.' >&2
+    printf '%s\n' 'Run Vole without sudo; it asks for sudo itself when a step needs it.' >&2
     exit 1
 fi
 if ! /bin/pwd -P > /dev/null 2>&1; then
-    printf '%s\n' 'Cannot access the current directory. Run cd ~, then retry Mole.' >&2
+    printf '%s\n' 'Cannot access the current directory. Run cd ~, then retry Vole.' >&2
     exit 1
 fi
 
@@ -17,19 +18,23 @@ SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
 export SCRIPT_DIR
 
 source "$SCRIPT_DIR/lib/core/common.sh"
-source "$SCRIPT_DIR/lib/core/update_notice.sh"
 
 VERSION="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION" 2> /dev/null || true)"
 VERSION="${VERSION:-unknown}"
+# The release name lives apart from the number, which packages and file names
+# use. One word; a copy without it simply shows no name.
+CODENAME="$(tr -d '[:space:]' < "$SCRIPT_DIR/CODENAME" 2> /dev/null || true)"
+[[ "$CODENAME" =~ ^[A-Za-z]{1,32}$ ]] || CODENAME=""
+readonly ENGINE_BASE="Mole CLI 0.10.0 for Linux"
 MOLE_TAGLINE="Deep clean your Linux desktop."
 
 show_brand_banner() {
     cat << BANNER
-${GREEN} __  __       _      ${NC}
-${GREEN}|  \/  | ___ | | ___ ${NC}
-${GREEN}| |\/| |/ _ \| |/ _ \\${NC}
-${GREEN}| |  | | (_) | |  __/${NC}  ${BLUE}https://mole.fit${NC}
-${GREEN}|_|  |_|\___/|_|\___|${NC}  ${GREEN}${MOLE_TAGLINE}${NC}
+${GREEN}__     __    _      ${NC}
+${GREEN}\ \   / /__ | | ___ ${NC}
+${GREEN} \ \ / / _ \| |/ _ \\${NC}
+${GREEN}  \ V / (_) | |  __/${NC}
+${GREEN}   \_/ \___/|_|\___|${NC}  ${GREEN}${MOLE_TAGLINE}${NC}
 
 BANNER
 }
@@ -49,23 +54,36 @@ show_version() {
         os="${os#[\"\']}"
         os="${os%[\"\']}"
     fi
-    printf '\nMole version %s\n' "$VERSION" 2> /dev/null || return 0
+    printf '\nVole version %s%s\n' "$VERSION" "${CODENAME:+ ($CODENAME)}" 2> /dev/null || return 0
+    printf 'Engine: based on %s\n' "$ENGINE_BASE" 2> /dev/null || return 0
     printf 'OS: %s\n' "$os" 2> /dev/null || return 0
     printf 'Architecture: %s\n' "$(uname -m)" 2> /dev/null || return 0
     printf 'Kernel: %s\n' "$(uname -r)" 2> /dev/null || return 0
     printf 'Session: %s\n' "${XDG_CURRENT_DESKTOP:-unknown}${XDG_SESSION_TYPE:+ ($XDG_SESSION_TYPE)}" 2> /dev/null || return 0
     printf 'Disk Free: %s\n' "$(bytes_to_human_kb "$(get_free_space_kb "$HOME")")" 2> /dev/null || return 0
     printf 'Shell: %s\n' "${SHELL:-Unknown}" 2> /dev/null || return 0
-    printf 'Install: %s\n\n' "$(mole_install_source)" 2> /dev/null || return 0
+    printf 'Install: %s\n' "$(mole_install_source)" 2> /dev/null || return 0
+    # A home install wins over a package's copy on PATH and in the app menu, so
+    # an old one there hides the package just installed.
+    if [[ -e "$SCRIPT_DIR/INSTALLER" && -f "$MOLE_DATA_HOME/vole/VERSION" ]]; then
+        printf 'Also installed: Vole %s in %s; that copy is the one that starts\n' \
+            "$(tr -cd '0-9.' < "$MOLE_DATA_HOME/vole/VERSION")" "$(mole_display_path "$MOLE_DATA_HOME/vole")" 2> /dev/null || return 0
+    fi
+    printf '\n' 2> /dev/null || return 0
 }
 
-# Where this copy came from: the tree install.sh manages, or a source checkout
-# with its commit, or a copy placed by hand.
+# Where this copy came from: a system package (the .deb's /opt/vole, which
+# carries an INSTALLER file naming the format), the installed tree
+# (~/.local/share/vole), a source checkout with its commit, or a copy placed
+# by hand.
 mole_install_source() {
-    if mole_runs_installed_tree && [[ -f "$SCRIPT_DIR/NIGHTLY" ]]; then
-        echo "Nightly ($(head -c 7 "$SCRIPT_DIR/NIGHTLY" 2> /dev/null || echo unknown))"
+    local format=""
+    if [[ -e "$SCRIPT_DIR/INSTALLER" || -L "$SCRIPT_DIR/INSTALLER" ]]; then
+        [[ -f "$SCRIPT_DIR/INSTALLER" ]] && { IFS= read -r format < "$SCRIPT_DIR/INSTALLER" || true; }
+        [[ "$format" =~ ^[a-z0-9]{1,16}$ ]] || format=unknown
+        echo "Package ($format)"
     elif mole_runs_installed_tree; then
-        echo "Release"
+        echo "Installed"
     elif [[ -d "$SCRIPT_DIR/.git" ]] && command -v git > /dev/null 2>&1; then
         echo "Source ($(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2> /dev/null || echo unknown))"
     else
@@ -73,15 +91,18 @@ mole_install_source() {
     fi
 }
 
-# mo <command> --debug keeps the whole session in one file the user can attach
+# vole <command> --debug keeps the whole session in one file the user can attach
 # to a report: a header without user or machine names, then every debug line.
 mole_debug_session_start() {
-    local command="$1" log="$MOLE_STATE_DIR/mole_debug_session.log"
-    mkdir -p "$MOLE_STATE_DIR" 2> /dev/null || return 0
+    local command="$1" log="$MOLE_STATE_DIR/vole_debug_session.log"
+    # It lists the user's paths, so only the user may read it, like the
+    # operations log beside it. A link in its place is not written through.
+    [[ ! -L "$log" ]] || return 0
+    (umask 077 && mkdir -p "$MOLE_STATE_DIR" && : >> "$log" && chmod 600 -- "$log") 2> /dev/null || return 0
     {
-        printf '# Mole debug session %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
-        printf '# Command: mo %s\n' "${command%% *}"
-        printf '# Version: %s, Install: %s\n' "$VERSION" "$(mole_install_source)"
+        printf '# Vole debug session %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+        printf '# Command: vole %s\n' "${command%% *}"
+        printf '# Version: %s, Install: %s\n' "$VERSION${CODENAME:+ ($CODENAME)}" "$(mole_install_source)"
         printf '# Kernel: %s %s\n' "$(uname -r)" "$(uname -m)"
         printf '# Session: %s\n' "${XDG_CURRENT_DESKTOP:-unknown}${XDG_SESSION_TYPE:+ ($XDG_SESSION_TYPE)}"
     } > "$log" 2> /dev/null || return 0
@@ -96,8 +117,8 @@ MOLE_COMMANDS=(
     "status:Monitor system health"
     "purge:Remove old project build output"
     "history:Review cleanup activity"
-    "update:Update to latest version"
-    "remove:Remove Mole from system"
+    "gui:Open the desktop app"
+    "remove:Remove Vole from system"
     "help:Show help"
     "version:Show version"
 )
@@ -106,44 +127,45 @@ show_help() {
     show_brand_banner
     echo
     printf "%s%s%s\n" "$BLUE" "COMMANDS" "$NC"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo" "$NC" "Main menu"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole" "$NC" "Main menu"
     local entry name desc display
     for entry in "${MOLE_COMMANDS[@]}"; do
         name="${entry%%:*}"
         desc="${entry#*:}"
-        display="mo $name"
-        [[ "$name" == "help" ]] && display="mo --help"
-        [[ "$name" == "version" ]] && display="mo --version"
+        display="vole $name"
+        [[ "$name" == "help" ]] && display="vole --help"
+        [[ "$name" == "version" ]] && display="vole --version"
         printf "  %s%-28s%s %s\n" "$GREEN" "$display" "$NC" "$desc"
     done
     echo
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo clean --dry-run" "$NC" "Preview cleanup"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo clean --whitelist" "$NC" "Manage protected caches"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo clean --gpu-shaders" "$NC" "Also clean GPU shader caches"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo uninstall --dry-run" "$NC" "Preview app uninstall"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo uninstall --list" "$NC" "List apps mo uninstall accepts"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo optimize --dry-run" "$NC" "Preview optimization"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo purge --dry-run" "$NC" "Preview project purge"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo purge --paths" "$NC" "Configure scan directories"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo history --json" "$NC" "Export cleanup history"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo analyze /mnt" "$NC" "Analyze another mount"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo update --force" "$NC" "Force reinstall latest version"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo update --nightly" "$NC" "Install latest unreleased build"
-    printf "  %s%-28s%s %s\n" "$GREEN" "mo remove --dry-run" "$NC" "Preview Mole removal"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole clean --dry-run" "$NC" "Preview cleanup"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole clean --whitelist" "$NC" "Manage protected caches"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole clean --gpu-shaders" "$NC" "Also clean GPU shader caches"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole uninstall --dry-run" "$NC" "Preview app uninstall"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole uninstall --list" "$NC" "List apps vole uninstall accepts"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole optimize --dry-run" "$NC" "Preview optimization"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole purge --dry-run" "$NC" "Preview project purge"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole purge --paths" "$NC" "Configure scan directories"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole history --json" "$NC" "Export cleanup history"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole analyze /mnt" "$NC" "Analyze another mount"
+    printf "  %s%-28s%s %s\n" "$GREEN" "vole remove --dry-run" "$NC" "Preview Vole removal"
     echo
     printf "%s%s%s\n" "$BLUE" "OPTIONS" "$NC"
     printf "  %s%-28s%s %s\n" "$GREEN" "--debug" "$NC" "Show detailed operation logs"
     echo
 }
 
+# The command replaces this process. As a child it would outlive a plain kill
+# of the vole process and keep deleting unseen; now the signal reaches the
+# command itself, which stops and logs what it was doing. That is also why
+# the debug log is named before the command starts and not after it.
 run_mole_command() {
-    local script="$1" rc=0
+    local script="$1"
     shift
-    "$script" "$@" || rc=$?
     if [[ -n "${MOLE_DEBUG_LOG:-}" && -s "$MOLE_DEBUG_LOG" ]]; then
-        echo -e "${GRAY}Debug log: $(mole_display_path "$MOLE_DEBUG_LOG")${NC}" >&2
+        printf '%sDebug log: %s%s\n' "$GRAY" "$(mole_display_path "$MOLE_DEBUG_LOG")" "$NC" >&2
     fi
-    return "$rc"
+    exec "$script" "$@"
 }
 
 readonly MENU_COMMANDS=(clean uninstall optimize analyze status)
@@ -167,10 +189,6 @@ show_main_menu() {
     done
     if [[ -t 0 ]]; then
         printf '\r\033[2K\n'
-        if [[ -n "${MAIN_MENU_UPDATE_MESSAGE:-}" ]]; then
-            printf '\r\033[2K%s\n' "${YELLOW}${MAIN_MENU_UPDATE_MESSAGE%mo update}${GREEN}mo update${NC}"
-            printf '\r\033[2K\n'
-        fi
         printf '\r\033[2K%s\n' "${GRAY}↑↓  |  Enter  |  M More  |  V Version  |  Q Quit${NC}"
         printf '\r\033[2K\n'
     fi
@@ -181,10 +199,6 @@ interactive_main_menu() {
     local original_stty="" current=1 redraw=true key
     [[ -t 0 ]] && original_stty=$(stty -g 2> /dev/null || true)
     MAIN_MENU_BANNER="$(show_brand_banner)"
-    # Today's answer comes from the cache; a due lookup runs in the background
-    # and shows up on the next open, so the menu never waits on the network.
-    mole_update_notice_check
-    MAIN_MENU_UPDATE_MESSAGE="$(mole_update_notice_message)"
 
     menu_exit() {
         [[ -n "$original_stty" ]] && stty "$original_stty" 2> /dev/null
@@ -196,7 +210,6 @@ interactive_main_menu() {
         drain_pending_input 0.1
         clear_screen
         run_mole_command "$SCRIPT_DIR/bin/$1.sh"
-        exit $?
     }
 
     trap menu_exit INT
@@ -248,7 +261,7 @@ main() {
         fi
     done
     case "${args[0]:-}" in
-        clean | uninstall | optimize | analyze | status | purge | history | update | remove)
+        clean | uninstall | optimize | analyze | status | purge | history | remove)
             [[ "${MO_DEBUG:-}" == 1 ]] && mole_debug_session_start "${args[0]}"
             run_mole_command "$SCRIPT_DIR/bin/${args[0]}.sh" "${args[@]:1}"
             ;;
@@ -259,6 +272,14 @@ main() {
         optimise)
             [[ "${MO_DEBUG:-}" == 1 ]] && mole_debug_session_start optimize
             run_mole_command "$SCRIPT_DIR/bin/optimize.sh" "${args[@]:1}"
+            ;;
+        gui)
+            # The desktop app, when this copy has it (install.sh --no-gui leaves it out).
+            if [[ ! -x "$SCRIPT_DIR/gui/vole-gui" ]]; then
+                echo "The desktop app is not part of this copy of Vole." >&2
+                exit 1
+            fi
+            exec "$SCRIPT_DIR/gui/vole-gui" "${args[@]:1}"
             ;;
         help | --help | -h) show_help ;;
         version | --version | -V) show_version ;;
@@ -271,7 +292,7 @@ main() {
             ;;
         *)
             echo "Unknown command: ${args[0]}" >&2
-            echo "Use 'mole --help' for usage information." >&2
+            echo "Use 'vole --help' for usage information." >&2
             exit 1
             ;;
     esac

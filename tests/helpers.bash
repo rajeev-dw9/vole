@@ -5,12 +5,20 @@
 REPO="$(cd "$(dirname "${BATS_TEST_FILENAME}")/.." && pwd)"
 
 setup() {
-    TEST_ROOT="$(mktemp -d "${BATS_TMPDIR:-/tmp}/mole-test.XXXXXX")"
+    TEST_ROOT="$(mktemp -d "${BATS_TMPDIR:-/tmp}/vole-test.XXXXXX")"
     export HOME="$TEST_ROOT/home"
     mkdir -p "$HOME" "$TEST_ROOT/bin"
     unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    # A throwaway HOME is not enough: these point real tools at folders and
+    # services outside it.
+    unset UV_CACHE_DIR CARGO_HOME COREPACK_HOME GOPATH GOMODCACHE GOFLAGS DOCKER_HOST SUDO_ASKPASS
     export PATH="$TEST_ROOT/bin:$PATH"
     export MOLE_TEST_REPO="$REPO"
+    # Never the host's: a sudo that asks no password would run clean's root
+    # commands for real, and uv would prune the developer's cache. A test that
+    # needs either one puts its own stand-in here.
+    fake_command sudo 'exit 1'
+    fake_command uv 'exit 1'
 }
 
 teardown() {
@@ -19,6 +27,9 @@ teardown() {
     [[ -n "${OWNER_PID:-}" ]] && kill "$OWNER_PID" 2> /dev/null || true
     chmod -R u+w "$TEST_ROOT" 2> /dev/null || true
     rm -rf -- "$TEST_ROOT"
+    # The shell remembers where it found rm. When that was a test's stand-in,
+    # Bats' own cleanup would call the deleted file and fail the run.
+    hash -r
 }
 
 # Run bash code with Mole's libraries loaded. $1 is one of: core, clean, uninstall, optimize.
@@ -67,13 +78,14 @@ copy_sleep() {
     skip "no sleep binary runs under another name (uutils without gnusleep)"
 }
 
-# Hides the host's own copy of a command, for tests that need it absent: each
-# PATH folder holding it is replaced by a folder of links to everything else.
+# Hides the host's own copy of a command and any stand-in for it, for tests that
+# need it absent: each PATH folder holding it is replaced by a folder of links to everything else.
 # teardown puts the original PATH back before it removes those folders.
 hide_host_command() {
     local name="$1" dir shadow new="" n=0
     local -a dirs=()
     export MOLE_TEST_ORIG_PATH="${MOLE_TEST_ORIG_PATH:-$PATH}"
+    rm -f -- "$TEST_ROOT/bin/$name"
     IFS=: read -ra dirs <<< "$PATH"
     for dir in "${dirs[@]}"; do
         if [[ -n "$dir" && "$dir" != "$TEST_ROOT/bin" && -e "$dir/$name" ]]; then

@@ -19,13 +19,13 @@ loose_db() {
 @test "a launcher whose program is gone is reported, a working or hidden one is not" {
     local apps="$HOME/.local/share/applications"
     mkdir -p "$HOME/.local/share/omarchy/bin"
-    printf '#!/bin/sh\n' > "$HOME/.local/share/omarchy/bin/mole-test-omarchy-helper"
-    chmod +x "$HOME/.local/share/omarchy/bin/mole-test-omarchy-helper"
-    desktop "$apps/web.desktop" "Name=Web" "Exec=mole-test-omarchy-helper https://example.com"
+    printf '#!/bin/sh\n' > "$HOME/.local/share/omarchy/bin/vole-test-omarchy-helper"
+    chmod +x "$HOME/.local/share/omarchy/bin/vole-test-omarchy-helper"
+    desktop "$apps/web.desktop" "Name=Web" "Exec=vole-test-omarchy-helper https://example.com"
     desktop "$apps/gone.desktop" "Name=Gone" "Exec=\"$HOME/Apps/Gone.AppImage\" %U"
-    desktop "$apps/gonebin.desktop" "Name=GoneBin" "Exec=mole-no-such-program --flag"
-    desktop "$apps/off.desktop" "Name=Off" "Hidden=true" "Exec=mole-no-such-program"
-    desktop "$apps/try.desktop" "Name=Try" "TryExec=mole-no-such-program" "Exec=sh"
+    desktop "$apps/gonebin.desktop" "Name=GoneBin" "Exec=vole-no-such-program --flag"
+    desktop "$apps/off.desktop" "Name=Off" "Hidden=true" "Exec=vole-no-such-program"
+    desktop "$apps/try.desktop" "Name=Try" "TryExec=vole-no-such-program" "Exec=sh"
     mole_run optimize 'opt_broken_launchers "$HOME/.local/share/applications" | LC_ALL=C sort'
     [ "$status" -eq 0 ]
     [ "$output" = "$apps/gone.desktop"$'\n'"$apps/gonebin.desktop"$'\n'"$apps/try.desktop" ]
@@ -61,7 +61,7 @@ loose_db() {
 
     fake_command pgrep 'exit 1'
     mole_run optimize 'DRY_RUN=true; task_browser_dbs; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
-    [[ "$output" == *"Compacted 1 database"* ]]
+    [[ "$output" == *"Would compact 1 database, "*" to reclaim"* ]]
     [ "$(stat -c %s "$db")" -eq "$before" ]
 
     mole_run optimize 'task_browser_dbs; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
@@ -86,8 +86,8 @@ loose_db() {
 if [[ "$*" == *VACUUM* ]]; then echo vacuumed >> "'"$TEST_ROOT"'/vacuum.log"; fi
 exec '"$real_sqlite"' "$@"'
     mole_run optimize 'task_browser_dbs; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
-    [[ "$output" == *"could not be compacted"* ]]
-    [[ "$output" == *"outcome=failed"* ]]
+    [[ "$output" == *"1 database looks damaged and was left alone"* ]]
+    [[ "$output" == *"outcome=attention"* ]]
     [ ! -e "$TEST_ROOT/vacuum.log" ]
 }
 
@@ -131,11 +131,11 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
 
 @test "two power managers enabled at once need attention; no systemd is unavailable" {
     systemd_up
-    fake_command systemctl '[[ "$1" == is-enabled && ( "$2" == tlp.service || "$2" == power-profiles-daemon.service ) ]] && { echo enabled; exit 0; }; echo disabled; exit 1'
+    fake_command systemctl '[[ "$1" == is-enabled && ( "$2" == tlp.service || "$2" == power-profiles-daemon.service ) ]] && { echo enabled; exit 0; }; [[ "$1" == show ]] && { echo Version=255; exit 0; }; echo disabled; exit 1'
     mole_run optimize 'task_power; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [[ "$output" == *"tlp and power-profiles-daemon are both enabled"* ]]
     [[ "$output" == *"outcome=attention"* ]]
-    fake_command systemctl '[[ "$1" == is-enabled && ( "$2" == tuned.service || "$2" == tuned-ppd.service ) ]] && { echo enabled; exit 0; }; echo disabled; exit 1'
+    fake_command systemctl '[[ "$1" == is-enabled && ( "$2" == tuned.service || "$2" == tuned-ppd.service ) ]] && { echo enabled; exit 0; }; [[ "$1" == show ]] && { echo Version=255; exit 0; }; echo disabled; exit 1'
     mole_run optimize 'task_power; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [[ "$output" == *"Power managed by tuned"* ]]
     [[ "$output" == *"outcome=unchanged"* ]]
@@ -149,7 +149,7 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
     systemd_up
     fake_command findmnt '[[ "$*" == *SOURCE* ]] && echo "/dev/nvme0n1p2[/@]"; [[ "$*" == *OPTIONS* ]] && echo "rw,noatime,ssd,space_cache=v2"; exit 0'
     fake_command lsblk '[[ "$*" == *ROTA* ]] && echo 0; [[ "$*" == *DISC-GRAN* ]] && echo 512B; exit 0'
-    fake_command systemctl 'echo disabled; exit 1'
+    fake_command systemctl '[[ "$1" == show ]] && { echo Version=255; exit 0; }; echo disabled; exit 1'
     mole_run optimize 'task_trim; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [[ "$output" == *"TRIM is off"* ]]
     [[ "$output" == *"outcome=attention"* ]]
@@ -192,7 +192,9 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
     run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/optimize.sh" --dry-run < /dev/null'
     [ "$status" -eq 0 ]
     [[ "$output" == *"Dry Run Complete"* ]]
-    [[ "$output" == *"Compacted 1 database"* ]]
+    [[ "$output" == *"Would compact 1 database"* ]]
+    # A dry run names what it would do, never what it did.
+    [[ "$output" == *"Font cache would be refreshed"* && "$output" != *"Font cache refreshed"* ]]
     [ ! -e "$TEST_ROOT/changes.log" ]
     [ "$(stat -c %s "$db")" -eq "$before" ]
     [ ! -e "$db-wal" ]
@@ -264,7 +266,9 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
     fake_command sqlite3 '[[ "$*" == *VACUUM* ]] && echo "$*" >> "'"$TEST_ROOT"'/vacuum.log"; exec '"$real_sqlite"' "$@"'
     mole_run optimize 'task_browser_dbs; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [ ! -e "$TEST_ROOT/vacuum.log" ]
-    [[ "$output" == *"outcome=unchanged"* ]]
+    [[ "$output" == *"1 database is over 100MB and was left alone"* ]]
+    [[ "$output" != *"Already compact"* && "$output" != *"No databases found"* ]]
+    [[ "$output" == *"outcome=skipped"* ]]
     [ "$("$real_stat" -c %s "$TEST_ROOT/elsewhere/Profile/History")" -eq "$other_before" ]
 }
 
@@ -321,13 +325,13 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
 
 @test "Hyprland start commands that run a missing program are reported, conf and Lua alike" {
     mkdir -p "$HOME/.config/hypr"
-    printf 'exec-once = mole-no-such-daemon --flag\nexec-once = sh -c true\n# exec-once = mole-commented-out\nexec = uwsm app -- mole-no-such-bar\nexec-once = foo $HOME | bar\n' > "$HOME/.config/hypr/autostart.conf"
-    printf -- '-- o.launch_on_start("mole-lua-commented")\no.launch_on_start("mole-no-such-lua-app --x")\nhl.exec_cmd(o.launch("sh"))\n' > "$HOME/.config/hypr/autostart.lua"
+    printf 'exec-once = vole-no-such-daemon --flag\nexec-once = sh -c true\n# exec-once = vole-commented-out\nexec = uwsm app -- vole-no-such-bar\nexec-once = foo $HOME | bar\n' > "$HOME/.config/hypr/autostart.conf"
+    printf -- '-- o.launch_on_start("vole-lua-commented")\no.launch_on_start("vole-no-such-lua-app --x")\nhl.exec_cmd(o.launch("sh"))\n' > "$HOME/.config/hypr/autostart.lua"
     mole_run optimize 'task_autostart; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [[ "$output" == *"3 Hyprland start commands run programs that are gone"* ]]
-    [[ "$output" == *"autostart.conf:1"*mole-no-such-daemon* ]]
-    [[ "$output" == *mole-no-such-bar* ]]
-    [[ "$output" == *"autostart.lua:2"*mole-no-such-lua-app* ]]
+    [[ "$output" == *"autostart.conf:1"*vole-no-such-daemon* ]]
+    [[ "$output" == *vole-no-such-bar* ]]
+    [[ "$output" == *"autostart.lua:2"*vole-no-such-lua-app* ]]
     [[ "$output" != *commented* ]]
     [[ "$output" != *"foo"* ]]
     [[ "$output" == *"outcome=attention"* ]]
@@ -353,12 +357,12 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
 @test "a user service whose program is gone, or a link to a gone unit, needs attention" {
     local u="$HOME/.config/systemd/user"
     mkdir -p "$u/default.target.wants"
-    printf '[Service]\nExecStart=-/opt/mole-gone/daemon --x\n' > "$u/gone.service"
+    printf '[Service]\nExecStart=-/opt/vole-gone/daemon --x\n' > "$u/gone.service"
     printf '[Service]\nExecStart=/bin/sh -c true\n' > "$u/fine.service"
     ln -s "$u/missing.service" "$u/default.target.wants/missing.service"
     mole_run optimize 'task_autostart; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [[ "$output" == *"1 user service starts a program that is gone"* ]]
-    [[ "$output" == *"gone.service"*"/opt/mole-gone/daemon"* ]]
+    [[ "$output" == *"gone.service"*"/opt/vole-gone/daemon"* ]]
     [[ "$output" != *fine.service* ]]
     [[ "$output" == *"1 user service link points at a unit that is gone"* ]]
     [[ "$output" == *"outcome=attention"* ]]
@@ -380,7 +384,7 @@ systemd_up() { mkdir -p "$TEST_ROOT/run-systemd"; export OPT_SYSTEMD_RUN_DIR="$T
     touch "$HOME/.local/share/icons/MyTheme/index.theme"
     fake_command gtk-update-icon-cache 'echo "$*" >> "'"$TEST_ROOT"'/gtk.log"'
     mole_run optimize 'DRY_RUN=true; task_icon_cache; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
-    [[ "$output" == *"Icon cache refreshed for 1 theme"* ]]
+    [[ "$output" == *"Icon cache would be refreshed for 1 theme"* ]]
     [ ! -e "$TEST_ROOT/gtk.log" ]
     mole_run optimize 'task_icon_cache; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     [[ "$output" == *"outcome=applied"* ]]
@@ -429,7 +433,7 @@ tree_state() { (cd "$1" && find . -print0 | sort -z | xargs -0 stat -c '%n %F %Y
     chmod 000 "$etc/secret"
     mole_run optimize 'task_pacnew; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
     chmod 755 "$etc/secret"
-    [[ "$output" == *"in the folders Mole can read"* ]]
+    [[ "$output" == *"in the folders Vole can read"* ]]
     [[ "$output" == *"1 folder in $etc can only be read by root"* ]]
     [[ "$output" != *"x.pacnew"* ]]
 }
@@ -685,7 +689,7 @@ done'
     [[ "$output" != *"No pending config merges"* ]]
 
     fake_command timeout 'exit 137'
-    run bash "$REPO/mole" optimize --dry-run < /dev/null
+    run bash "$REPO/vole" optimize --dry-run < /dev/null
     [ "$status" -eq 137 ]
     [[ "$output" != *"No pending config merges"* ]]
 }
@@ -698,10 +702,10 @@ done'
     export BROWSER_CALLS="$TEST_ROOT/calls"
     fake_command sqlite3 '
         if [[ "$*" == *quick_check* ]]; then
-            printf "%s\0" "$2" >> "$BROWSER_CALLS"
+            printf "%s\0" "$4" >> "$BROWSER_CALLS"
             printf "4096\n512\nok\n"
         elif [[ "$*" == *VACUUM* ]]; then
-            printf "%s\0" "$4" >> "$BROWSER_CALLS"
+            printf "%s\0" "$6" >> "$BROWSER_CALLS"
         else
             exit 1
         fi'
@@ -723,4 +727,138 @@ done'
             [ "${calls[3]}" = "$db" ]
         fi
     done
+}
+
+# ---- answers that must not be made up, and searches that must stop ----
+
+@test "TRIM and power checks that get no answer are unavailable, never a finding" {
+    systemd_up
+    ssd_lsblk='[[ "$*" == *ROTA* ]] && echo 0; [[ "$*" == *DISC-GRAN* ]] && echo 512B; [[ "$*" == *TYPE* ]] && echo part; exit 0'
+    plain_findmnt='[[ "$*" == *SOURCE* ]] && echo /dev/nvme0n1p2; [[ "$*" == *OPTIONS* ]] && echo rw,noatime; exit 0'
+    fake_command systemctl '[[ "$1" == show ]] && { echo Version=255; exit 0; }; echo disabled; exit 1'
+    fake_command lsblk "$ssd_lsblk"
+    fake_command findmnt 'exit 1'
+    mole_run optimize 'task_trim; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"could not be read"*"outcome=unavailable"* ]]
+    fake_command findmnt "$plain_findmnt"
+    fake_command lsblk 'exit 1'
+    mole_run optimize 'task_trim; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"could not be read"*"outcome=unavailable"* ]]
+    # The bus does not answer.
+    fake_command lsblk "$ssd_lsblk"
+    fake_command systemctl 'exit 1'
+    mole_run optimize 'task_trim; task_power; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"outcome=unavailable unavailable"* ]]
+    [[ "$output" != *"TRIM is off"* && "$output" != *"No conflicting"* ]]
+    # It answers, but has no such timer.
+    fake_command systemctl '[[ "$1" == show ]] && { echo Version=249; exit 0; }; exit 1'
+    mole_run optimize 'task_trim; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"has no fstrim.timer"*"outcome=unavailable"* ]]
+    # ZFS names a dataset, not a device.
+    fake_command findmnt '[[ "$*" == *SOURCE* ]] && echo rpool/ROOT; [[ "$*" == *OPTIONS* ]] && echo rw; exit 0'
+    mole_run optimize 'task_trim; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"not on a plain disk device"*"outcome=unchanged"* ]]
+}
+
+@test "a system tool that hangs is given up on, and the task still has an outcome" {
+    systemd_up
+    fake_command systemctl 'exec sleep 30'
+    fake_command findmnt 'exec sleep 30'
+    fake_command fc-cache 'exec sleep 30'
+    local started=$SECONDS
+    mole_run optimize 'OPT_TOOL_SECONDS=1; OPT_REBUILD_SECONDS=1
+        task_services; task_trim; task_power; task_fonts; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"outcome=unavailable unavailable unavailable failed"* ]]
+    [ $((SECONDS - started)) -lt 15 ]
+}
+
+@test "a cancel ends an optimize search at once" {
+    fake_command find 'touch "'"$TEST_ROOT"'/started"; exec sleep 20'
+    cat > "$TEST_ROOT/search.sh" << 'EOF'
+SCRIPT_DIR="$MOLE_TEST_REPO"
+source "$MOLE_TEST_REPO/lib/core/common.sh"
+source "$MOLE_TEST_REPO/lib/uninstall/inventory.sh"
+source "$MOLE_TEST_REPO/lib/optimize/tasks.sh"
+trap 'exit 130' INT
+task_broken_symlinks
+EOF
+    python3 - "$TEST_ROOT" << 'EOF'
+import os, signal, subprocess, sys, time
+root = sys.argv[1]
+# A group of its own, signalled as a whole, as the desktop app cancels.
+p = subprocess.Popen(["bash", root + "/search.sh"], start_new_session=True)
+for _ in range(100):
+    if os.path.exists(root + "/started"):
+        break
+    time.sleep(0.1)
+began = time.monotonic()
+os.killpg(p.pid, signal.SIGINT)
+assert p.wait(15) == 130, p.returncode
+assert time.monotonic() - began < 5
+EOF
+}
+
+@test "Hyprland rule blocks and ~/ are read as Hyprland reads them" {
+    mkdir -p "$HOME/.config/hypr/scripts"
+    printf '#!/bin/sh\n' > "$HOME/.config/hypr/scripts/bar.sh"
+    chmod +x "$HOME/.config/hypr/scripts/bar.sh"
+    {
+        echo 'exec-once = ~/.config/hypr/scripts/bar.sh --top'
+        echo 'exec-once = [workspace 1 silent; float] sh -c true'
+        echo 'exec-once = ~someone/bin/tool'
+    } > "$HOME/.config/hypr/autostart.conf"
+    echo 'hl.exec_cmd("~/.config/hypr/scripts/bar.sh")' > "$HOME/.config/hypr/autostart.lua"
+    mole_run optimize 'task_autostart; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"healthy"*"outcome=unchanged"* ]]
+    echo 'exec-once = [float] ~/.config/hypr/scripts/gone.sh' >> "$HOME/.config/hypr/autostart.conf"
+    mole_run optimize 'task_autostart; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" == *"1 Hyprland start command runs a program that is gone"* ]]
+    [[ "$output" == *"autostart.conf:4"*"scripts/gone.sh"* ]]
+}
+
+@test "an autostart entry switched off in GNOME is not broken" {
+    desktop "$HOME/.config/autostart/off.desktop" "Name=Off" "Exec=/opt/removed/off" "X-GNOME-Autostart-enabled=false"
+    mole_run optimize 'task_autostart; echo "outcome=${OPT_TASK_OUTCOMES[*]}"'
+    [[ "$output" != *"gone"* ]]
+    [[ "$output" == *"outcome=unchanged"* ]]
+}
+
+@test "the Snap's and the Flatpak's Firefox databases are found" {
+    local snap="$HOME/snap/firefox/common/.mozilla/firefox/a.default" pak="$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox/b.default"
+    mkdir -p "$snap" "$pak"
+    touch "$snap/places.sqlite" "$pak/places.sqlite"
+    mole_run optimize 'while IFS="|" read -r l o r n; do opt_browser_dbs "$r" "$n" | tr "\0" "\n" | sed "s/^/$l $o: /"; done < <(opt_browser_specs)'
+    [[ "$output" == *"Firefox firefox,firefox-esr,firefox-bin: $snap/places.sqlite"* ]]
+    [[ "$output" == *"Firefox firefox,firefox-esr,firefox-bin: $pak/places.sqlite"* ]]
+}
+
+@test "sqlite3 never reads the user's ~/.sqliterc" {
+    mkdir -p "$HOME/.config/chromium/Default"
+    touch "$HOME/.config/chromium/Default/History"
+    fake_command pgrep 'exit 1'
+    fake_command sqlite3 'echo "$*" >> "'"$TEST_ROOT"'/sqlite.log"; [[ "$*" == *quick_check* ]] && printf "4096\n512\nok\n"; exit 0'
+    mole_run optimize 'task_browser_dbs'
+    [ "$(wc -l < "$TEST_ROOT/sqlite.log")" -eq 2 ]
+    [ "$(grep -c -- '^-batch -init /dev/null ' "$TEST_ROOT/sqlite.log")" -eq 2 ]
+}
+
+@test "listing busy processes leaves nothing in the temporary folder" {
+    command -v top > /dev/null || skip "top not installed"
+    mkdir "$TEST_ROOT/tmp"
+    sed '/^main$/d' "$REPO/bin/optimize.sh" > "$TEST_ROOT/optimize-functions.sh"
+    run env TMPDIR="$TEST_ROOT/tmp" SCRIPT_DIR="$REPO" bash -c 'f="$1"; shift; source "$f"; busiest_processes' _ "$TEST_ROOT/optimize-functions.sh"
+    [ "$status" -eq 0 ]
+    [ -z "$(ls -A "$TEST_ROOT/tmp")" ]
+}
+
+@test "optimize --porcelain names its tasks first, each once, and then runs exactly those" {
+    export REC="$TEST_ROOT/records"
+    fake_command pgrep 'exit 1'
+    run bash -c 'bash "$MOLE_TEST_REPO/vole" optimize --dry-run --porcelain 3 3> "$REC" < /dev/null'
+    [ "$status" -eq 0 ]
+    [ "$(head -1 "$REC" | cut -f1)" = plan ]
+    [ "$(grep -c '^plan' "$REC")" -eq 1 ]
+    [ "$(head -1 "$REC" | cut -f2- | tr '\t' '\n')" = "$(grep '^outcome' "$REC" | cut -f2)" ]
+    [ -z "$(head -1 "$REC" | cut -f2- | tr '\t' '\n' | sort | uniq -d)" ]
 }

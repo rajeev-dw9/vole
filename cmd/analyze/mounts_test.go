@@ -73,7 +73,7 @@ func TestMountTableIsReadAgainForEachScan(t *testing.T) {
 	text += "2 1 0:70 / " + remote + " rw,relatime - fuse.sshfs host:/srv rw\n"
 	var files, dirs, bytes int64
 	var current atomic.Value
-	result, err := scanPathConcurrentAllEntries(context.Background(), root, &files, &dirs, &bytes, &current)
+	result, err := scanPathConcurrentAllEntries(context.Background(), root, &files, &dirs, &bytes, &current, scanCacheReuse)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +103,11 @@ func TestOneScanReadsTheMountTableOnce(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var files, dirs, bytes int64
 	var current atomic.Value
-	if _, err := scanPathConcurrentAllEntries(context.Background(), root, &files, &dirs, &bytes, &current); err != nil {
+	if _, err := scanPathConcurrentAllEntries(context.Background(), root, &files, &dirs, &bytes, &current, scanCacheReuse); err != nil {
 		t.Fatal(err)
 	}
 	for _, sub := range []string{"a", "c"} {
-		if _, err := scanPathConcurrentAllEntries(context.Background(), filepath.Join(root, sub), &files, &dirs, &bytes, &current); err != nil {
+		if _, err := scanPathConcurrentAllEntries(context.Background(), filepath.Join(root, sub), &files, &dirs, &bytes, &current, scanCacheReuse); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -137,7 +137,7 @@ func TestMountTableResolvesASymlinkedScanRoot(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	var files, dirs, bytes int64
 	var current atomic.Value
-	result, err := scanPathConcurrentAllEntries(context.Background(), link, &files, &dirs, &bytes, &current)
+	result, err := scanPathConcurrentAllEntries(context.Background(), link, &files, &dirs, &bytes, &current, scanCacheReuse)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestMountTableWalksLocalDisksButNotSharesOrMemory(t *testing.T) {
 	got := table.foreignMountsUnder("/")
 	for _, path := range walked {
 		if slices.Contains(got, path) {
-			t.Errorf("du excludes %s, so mo analyze / would miss it: %q", path, got)
+			t.Errorf("du excludes %s, so vole analyze / would miss it: %q", path, got)
 		}
 	}
 	if !slices.Equal(table.foreignMountsUnder("/home"), []string{"/home/u/remote", "/home/u/share"}) {

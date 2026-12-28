@@ -171,12 +171,12 @@ format_spinner_message() {
 
 start_inline_spinner() {
     stop_inline_spinner 2> /dev/null || true
-    local display_message
-    display_message=$(format_spinner_message "$1")
     if [[ ! -t 2 ]]; then
         return 0
     fi
-    INLINE_SPINNER_DIR=$(umask 077 && mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/mole-spinner.XXXXXX" 2> /dev/null) || {
+    local display_message
+    display_message=$(format_spinner_message "$1")
+    INLINE_SPINNER_DIR=$(umask 077 && mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/vole-spinner.XXXXXX" 2> /dev/null) || {
         INLINE_SPINNER_DIR=""
         printf '  %s|%s %s' "$BLUE" "$NC" "$display_message" >&2
         return 0

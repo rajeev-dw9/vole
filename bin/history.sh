@@ -12,9 +12,9 @@ HISTORY_JSON=false
 HISTORY_LIMIT=20
 
 history_help() {
-    echo "Usage: mo history [OPTIONS]"
+    echo "Usage: vole history [OPTIONS]"
     echo ""
-    echo "Review recent Mole cleanup and removal activity."
+    echo "Review recent Vole cleanup and removal activity."
     echo ""
     echo "Options:"
     echo "  --json           Output history as JSON"
@@ -56,6 +56,9 @@ history_parse() {
     {
         line = $0
         sub(/\r$/, "", line)
+        # Vole writes a tab as \t, so a raw one is a damaged row, and it
+        # would shift the fields of the records printed below.
+        if (index(line, "\t")) next
         if (substr(line, 1, 1) != "[" || substr(line, 21, 3) != "] [") next
         ts = substr(line, 2, 19)
         if (ts !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) next
@@ -80,6 +83,9 @@ history_parse() {
         }
         if (detail == "-") detail = ""
         if (path == "") next
+        # The Trash keeps a second file for each item, removed with it. Counted
+        # too, one emptied Trash would read as twice the items.
+        if (cmd == "clean" && action == "REMOVED" && detail == "Trash info") next
         if (run != "") key = cmd "|" run
         else if (lastkey != "" && lastcmd == cmd && lastrun == "") key = lastkey
         else { legacy++; key = cmd "|legacy" legacy }
@@ -100,82 +106,9 @@ history_parse() {
     }' "$@"
 }
 
-history_json_escape() {
-    local value="${1:-}"
-    local LC_ALL=C
-
-    if [[ "$value" != *[![:print:]]* && "$value" != *[\"\\]* ]]; then
-        printf '%s' "$value"
-        return
-    fi
-
-    local char code idx width offset byte second_min second_max
-
-    idx=0
-    while [[ "$idx" -lt "${#value}" ]]; do
-        char="${value:$idx:1}"
-        case "$char" in
-            "\\") printf '%s' "\\\\" ;;
-            "\"") printf '%s' "\\\"" ;;
-            $'\b') printf '%s' "\\b" ;;
-            $'\f') printf '%s' "\\f" ;;
-            $'\n') printf '%s' "\\n" ;;
-            $'\r') printf '%s' "\\r" ;;
-            $'\t') printf '%s' "\\t" ;;
-            *)
-                printf -v code '%d' "'$char"
-                if [[ "$code" -lt 0 ]]; then
-                    code=$((code + 256))
-                fi
-                if [[ "$code" -lt 32 || "$code" -eq 127 ]]; then
-                    printf '\\u%04x' "$code"
-                elif [[ "$code" -lt 128 ]]; then
-                    printf '%s' "$char"
-                else
-                    # Bash holds filename bytes, but JSON strings require UTF-8.
-                    # Keep canonical scalar sequences; replace each invalid byte.
-                    width=0
-                    second_min=128
-                    second_max=191
-                    if [[ "$code" -ge 194 && "$code" -le 223 ]]; then
-                        width=2
-                    elif [[ "$code" -ge 224 && "$code" -le 239 ]]; then
-                        width=3
-                        [[ "$code" -ne 224 ]] || second_min=160
-                        [[ "$code" -ne 237 ]] || second_max=159
-                    elif [[ "$code" -ge 240 && "$code" -le 244 ]]; then
-                        width=4
-                        [[ "$code" -ne 240 ]] || second_min=144
-                        [[ "$code" -ne 244 ]] || second_max=143
-                    fi
-                    if [[ $((idx + width)) -gt "${#value}" ]]; then
-                        width=0
-                    fi
-                    for ((offset = 1; offset < width; offset++)); do
-                        printf -v byte '%d' "'${value:$((idx + offset)):1}"
-                        byte=$((byte & 255))
-                        if [[ "$byte" -lt 128 || "$byte" -gt 191 ]] ||
-                            { [[ "$offset" -eq 1 ]] && [[ "$byte" -lt "$second_min" || "$byte" -gt "$second_max" ]]; }; then
-                            width=0
-                            break
-                        fi
-                    done
-                    if [[ "$width" -gt 0 ]]; then
-                        printf '%s' "${value:$idx:$width}"
-                        idx=$((idx + width))
-                        continue
-                    fi
-                    printf '%s' '\ufffd'
-                fi
-                ;;
-        esac
-        idx=$((idx + 1))
-    done
-}
-
 json_string() {
     printf '"'
-    history_json_escape "${1:-}"
+    mole_json_escape "${1:-}"
     printf '"'
 }
 
@@ -207,8 +140,8 @@ history_main() {
                 return 0
                 ;;
             *)
-                echo "Unexpected argument for mo history: $1" >&2
-                echo "Run 'mo history --help' for usage." >&2
+                echo "Unexpected argument for vole history: $1" >&2
+                echo "Run 'vole history --help' for usage." >&2
                 return 1
                 ;;
         esac
@@ -279,7 +212,7 @@ history_main() {
         return 0
     fi
 
-    echo -e "${PURPLE_BOLD}Mole History${NC}"
+    echo -e "${PURPLE_BOLD}Vole History${NC}"
     echo ""
     echo -e "${BLUE}Recent sessions${NC}"
     [[ ${#new_s[@]} -gt 0 ]] || echo -e "  ${GRAY}No operation history yet.${NC}"

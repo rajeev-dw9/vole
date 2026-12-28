@@ -49,10 +49,10 @@ func TestOldDownloadsOverviewCountsAllocatedBytesOfSparseFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := allocated + int64(len(text))
+	want := allocated + allocatedSize(t, ordinary)
 	insights := []dirEntry{{Name: "Old Downloads (90d+)", Path: downloads, IsDir: true, Size: -1}}
 	t.Run("JSON", func(t *testing.T) {
-		result := performOverviewScanForJSONWithEntries("/", insights, insights)
+		result := performOverviewScanForJSONWithEntries("/", insights, insights, scanCacheReuse)
 		if len(result.Entries) != 1 || result.Entries[0].Size != want || result.Entries[0].ScanStatus != scanComplete {
 			t.Fatalf("JSON Old Downloads row = %+v, want %d bytes (complete)", result.Entries, want)
 		}
@@ -99,14 +99,14 @@ func TestOldDownloadsOverviewIgnoresWholeDirectoryCache(t *testing.T) {
 	insights := all[row : row+1]
 	checkJSON := func(t *testing.T) {
 		t.Helper()
-		result := performOverviewScanForJSONWithEntries("/", insights, insights)
+		result := performOverviewScanForJSONWithEntries("/", insights, insights, scanCacheReuse)
 		if len(result.Entries) != 1 || result.Entries[0].Size != oldSize || result.Entries[0].ScanStatus != scanComplete {
 			t.Errorf("JSON Old Downloads row = %+v, want %d bytes (complete)", result.Entries, oldSize)
 		}
 	}
 	t.Run("cold JSON", checkJSON)
 
-	whole := performDirectoryScanForJSON(downloads)
+	whole := performDirectoryScanForJSON(downloads, scanCacheReuse)
 	if whole.ScanStatus != scanComplete || whole.TotalFiles != 2 || whole.TotalSize != oldSize+recentSize {
 		t.Fatalf("whole Downloads folder = %d bytes, %d files (%s)", whole.TotalSize, whole.TotalFiles, whole.ScanStatus)
 	}

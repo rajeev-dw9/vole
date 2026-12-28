@@ -546,23 +546,23 @@ func TestFormatDiskLine(t *testing.T) {
 		{
 			name:         "empty label defaults to DISK",
 			label:        "",
-			disk:         DiskStatus{UsedPercent: 50.5, Used: 100 << 30, Total: 200 << 30},
+			disk:         DiskStatus{UsedPercent: 50.5, Used: 100 << 30, Total: 200 << 30, Available: 100 << 30},
 			wantUsed:     "100G used",
 			wantFree:     "100G free",
 			wantNoSubstr: "%",
 		},
 		{
-			name:         "internal disk",
+			name:         "free excludes the blocks reserved for root",
 			label:        "INTR",
-			disk:         DiskStatus{UsedPercent: 67.2, Used: 336 << 30, Total: 500 << 30},
+			disk:         DiskStatus{UsedPercent: 70.7, Used: 336 << 30, Total: 500 << 30, Available: 139 << 30},
 			wantUsed:     "336G used",
-			wantFree:     "164G free",
+			wantFree:     "139G free",
 			wantNoSubstr: "%",
 		},
 		{
 			name:         "external disk",
 			label:        "EXTR1",
-			disk:         DiskStatus{UsedPercent: 85.0, Used: 850 << 30, Total: 1000 << 30},
+			disk:         DiskStatus{UsedPercent: 85.0, Used: 850 << 30, Total: 1000 << 30, Available: 150 << 30},
 			wantUsed:     "850G used",
 			wantFree:     "150G free",
 			wantNoSubstr: "%",
@@ -570,13 +570,13 @@ func TestFormatDiskLine(t *testing.T) {
 		{
 			name:         "low usage",
 			label:        "INTR",
-			disk:         DiskStatus{UsedPercent: 15.3, Used: 15 << 30, Total: 100 << 30},
+			disk:         DiskStatus{UsedPercent: 15.3, Used: 15 << 30, Total: 100 << 30, Available: 85 << 30},
 			wantUsed:     "15G used",
 			wantFree:     "85G free",
 			wantNoSubstr: "%",
 		},
 		{
-			name:         "used exceeds total clamps free to zero",
+			name:         "nothing available",
 			label:        "INTR",
 			disk:         DiskStatus{UsedPercent: 110.0, Used: 110 << 30, Total: 100 << 30},
 			wantUsed:     "110G used",
@@ -618,7 +618,7 @@ func TestRenderDiskCardAddsMetaLineForSingleDisk(t *testing.T) {
 		Used:        263 << 30,
 		Total:       926 << 30,
 		Fstype:      "apfs",
-	}}, DiskIOStatus{ReadRate: 0, WriteRate: 0.1}, 0, false)
+	}}, DiskIOStatus{ReadRate: 0, WriteRate: 0.1}, 0, false, 0)
 
 	if len(card.lines) != 3 {
 		t.Fatalf("renderDiskCard() single disk expected 3 lines, got %d", len(card.lines))
@@ -634,7 +634,7 @@ func TestRenderDiskCardDoesNotAddMetaLineForMultipleDisks(t *testing.T) {
 	card := renderDiskCard([]DiskStatus{
 		{UsedPercent: 28.4, Used: 263 << 30, Total: 926 << 30, Fstype: "apfs"},
 		{UsedPercent: 50.0, Used: 500 << 30, Total: 1000 << 30, Fstype: "apfs"},
-	}, DiskIOStatus{}, 0, false)
+	}, DiskIOStatus{}, 0, false, 0)
 
 	if len(card.lines) != 3 {
 		t.Fatalf("renderDiskCard() multiple disks expected 3 lines, got %d", len(card.lines))
@@ -660,7 +660,7 @@ func TestRenderDiskCardOmitsTrashFromMainView(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			card := renderDiskCard([]DiskStatus{disk}, DiskIOStatus{}, tt.trashSize, tt.approx)
+			card := renderDiskCard([]DiskStatus{disk}, DiskIOStatus{}, tt.trashSize, tt.approx, 0)
 			ioLine := ""
 			trashLine := ""
 			for _, line := range card.lines {
@@ -687,7 +687,7 @@ func TestRenderDiskCardUsesGraphicIOLine(t *testing.T) {
 		{UsedPercent: 50.0, Used: 500 << 30, Total: 1000 << 30},
 		{UsedPercent: 95.0, Used: 18 << 30, Total: 18<<30 + 472<<20, External: true},
 		{UsedPercent: 95.0, Used: 16 << 30, Total: 16<<30 + 444<<20, External: true},
-	}, DiskIOStatus{ReadRate: 0, WriteRate: 24.6}, 101<<20, false)
+	}, DiskIOStatus{ReadRate: 0, WriteRate: 24.6}, 101<<20, false, 0)
 
 	if len(card.lines) != 4 {
 		t.Fatalf("renderDiskCard() expected 4 lines without trash, got %d", len(card.lines))
@@ -704,7 +704,7 @@ func TestRenderDiskCardShowsSMARTOnlyWhenFailing(t *testing.T) {
 	healthy := renderDiskCard([]DiskStatus{
 		{UsedPercent: 30, Used: 30 << 30, Total: 100 << 30, SmartStatus: smartStatusVerified},
 		{UsedPercent: 20, Used: 20 << 30, Total: 100 << 30, External: true, SmartStatus: smartStatusUnsupported},
-	}, DiskIOStatus{}, 0, false)
+	}, DiskIOStatus{}, 0, false, 0)
 	for _, line := range healthy.lines {
 		if strings.Contains(stripANSI(line), "SMART") {
 			t.Fatalf("healthy disks should not render a SMART row, got %q", stripANSI(line))
@@ -716,7 +716,7 @@ func TestRenderDiskCardShowsSMARTOnlyWhenFailing(t *testing.T) {
 		Used:        30 << 30,
 		Total:       100 << 30,
 		SmartStatus: smartStatusFailing,
-	}}, DiskIOStatus{}, 0, false)
+	}}, DiskIOStatus{}, 0, false, 0)
 	var smartLine string
 	for _, line := range failing.lines {
 		if strings.Contains(stripANSI(line), "SMART") {
@@ -735,7 +735,7 @@ func TestRenderDiskCardHighlightsFailingSMARTAndFitsNarrowWidth(t *testing.T) {
 	card := renderDiskCard([]DiskStatus{
 		{UsedPercent: 30, Used: 30 << 30, Total: 100 << 30, SmartStatus: smartStatusFailing},
 		{UsedPercent: 20, Used: 20 << 30, Total: 100 << 30, External: true, SmartStatus: smartStatusUnknown},
-	}, DiskIOStatus{}, 0, false)
+	}, DiskIOStatus{}, 0, false, 0)
 
 	smartLine := card.lines[2]
 	if !strings.Contains(smartLine, dangerStyle.Render("FAIL")) ||

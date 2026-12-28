@@ -52,13 +52,13 @@ func TestOldDownloadsCountsHardlinksOnce(t *testing.T) {
 			if len(rows) != 1 {
 				t.Fatal("missing insight row")
 			}
-			j := performOverviewScanForJSONWithEntries("/", rows, rows)
+			j := performOverviewScanForJSONWithEntries("/", rows, rows, scanCacheReuse)
 			if len(j.Entries) != 1 || j.ScanStatus != scanComplete {
 				t.Fatal(j)
 			}
 			m := scanOverviewPathCmd(dir, 0, newScanPublication(context.Background(), nil))().(overviewSizeMsg)
 			must(m.Err)
-			all := performDirectoryScanForJSON(dir)
+			all := performDirectoryScanForJSON(dir, scanCacheReuse)
 			t.Logf("expected=%d JSON=%d TUI=%d folder=%d files=%d", expected, j.Entries[0].Size, m.Size, all.TotalSize, all.TotalFiles)
 			if j.Entries[0].Size != expected || m.Size != expected {
 				t.Errorf("wrong Old Downloads total")

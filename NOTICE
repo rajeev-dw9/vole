@@ -1,0 +1,80 @@
+Vole
+====
+
+Vole is a fork of Mole CLI (Linux), the `linux` branch of the Mole project:
+
+    https://github.com/tw93/Mole/tree/linux
+
+Mole CLI (Linux) is copyright tw93 and the Mole contributors and is licensed
+under the GNU General Public License, version 3 (see LICENSE). Vole is
+distributed under the same license. Material taken from other projects is
+listed in THIRD-PARTY-NOTICES.md.
+
+Vole is an independent project. It is not affiliated with, sponsored by or
+endorsed by the Mole project or its maintainers. "Mole" and the Mole logo are
+trademarks of the Mole project; the name appears in this repository only to
+credit the original work and to describe where code and rules came from.
+Please do not report Vole problems to the Mole project.
+
+What this fork changed (forked from upstream commit 9be77d0, version 0.10.0)
+---------------------------------------------------------------------------
+
+Modified by the Vole project, December 2026 (Vole 2.0.0, "Birch").
+
+- Renamed the program to Vole and its command to `vole`: the entry script
+  `mole` became `vole`, and the short `mo` alias was removed.
+- Replaced the name in everything a user reads at run time: help text,
+  prompts, headings, the banner (new artwork, no upstream URL) and log
+  headers.
+- Moved every folder the tool keeps on the user's machine, so Vole and a Mole
+  install never share files: `~/.config/vole`, `~/.cache/vole`,
+  `~/.local/state/vole`, install root `~/.local/share/vole` and the single
+  link `~/.local/bin/vole`. The debug log is `vole_debug_session.log`.
+- Removed self-update: the `update` command, its `--nightly` mode and the
+  "new version" line in the main menu. Vole never contacts the upstream
+  project or its release pages.
+- Removed the upstream installer (it downloads upstream releases) and the
+  upstream release workflow; `scripts/build-release.sh` now builds `vole-<version>-linux-<arch>`
+  archives without them.
+- Removed upstream-only project files: the trademark policy, funding and code
+  owner files, the contributors image, and the Mole logo and screenshots.
+- Rewrote README.md and CONTRIBUTING.md for the fork and added this NOTICE.
+- Adjusted tests and the repository checks to the new names and paths, and
+  dropped the tests of the removed update and installer features.
+- Added a GTK 4 / libadwaita desktop app in `gui/` (new code) and a `vole gui`
+  command that starts it.
+- Added what that app needs from the engine, none of which widens what a
+  command removes: `--porcelain <fd>` on clean, optimize and purge
+  (tab-separated records beside the normal text), `clean --skip <rule>` (leave
+  a rule alone for one run), `clean --only <rule>` (that rule and nothing
+  else), `clean --trash-before <time>` (keep what was trashed later), `clean
+  --save-list <file>` and `--only-listed <file>` (write down what a preview
+  offers, and remove nothing else), `purge --only-file <file>` (remove only the
+  listed folders that the run's own scan finds), `analyze --trash <path>...`
+  (the interactive view's guarded Trash move as a command), `analyze --fresh`
+  (measure again instead of taking stored sizes), `analyze --wait` (wait for
+  slow folders), and, for clean's two sudo rows when a front end drives it
+  without a terminal, sudo's own askpass program.
+- Fixed faults in the engine itself, in clean, purge, uninstall, optimize,
+  analyze and status (`bin/`, `lib/`, `cmd/`, `internal/`): stricter checks
+  before something is removed, and what is reported when a run fails or is
+  stopped.
+- Added a new `install.sh` that installs a checkout into the home folder
+  without downloading anything, and taught `vole remove` to remove the desktop
+  app's link, launcher and icon as well.
+- Added packaging: `scripts/package-linux.sh` and `packaging/` build Debian
+  packages (the program in `/opt/vole`) and self-extracting `.run` installers
+  around the release archive; `scripts/stage.sh` is the one file list that
+  `install.sh`, `scripts/build-release.sh` and the packages share. A package's
+  copy carries an `INSTALLER` file, and there `vole remove` removes nothing
+  and names the package manager's command.
+- Gave the fork its own version number and release name (`VERSION`,
+  `CODENAME`) and its own mark (`gui/data/icons/`).
+- Added tests for all of the above: `tests/frontend.bats`,
+  `tests/install.bats`, `tests/remove.bats`, `tests/package.bats`,
+  `cmd/analyze/trash_cli_test.go` and `gui/tests/`.
+
+Internal identifiers (`mole_*` functions, `MOLE_*` and `MO_*` variables, the Go
+module path `github.com/tw93/mole`) and the upstream engineering records
+(AGENTS.md, SYNC.md, docs/, .claude/rules/) are kept as upstream wrote them, so
+the fork stays easy to compare with its origin.

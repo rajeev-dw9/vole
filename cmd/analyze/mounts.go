@@ -1,11 +1,12 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
+
+	"github.com/tw93/mole/internal/mountinfo"
 )
 
 // mountTable answers the one mount question every walker asks: is this
@@ -157,10 +158,7 @@ func (t *mountTable) noAccessTime(path string) bool {
 }
 
 // readMountInfo returns /proc/self/mountinfo; tests replace it.
-var readMountInfo = func() (string, error) {
-	data, err := os.ReadFile("/proc/self/mountinfo")
-	return string(data), err
-}
+var readMountInfo = mountinfo.Read
 
 // loadMountTable builds a table from readMountInfo; tests replace it with a
 // fixture table.

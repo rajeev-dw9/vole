@@ -1,7 +1,7 @@
 # Third-Party Notices
 
-Mole CLI (Linux) includes material from the projects below. Each keeps its
-own license; the text of each license follows its entry.
+Vole includes material from the projects below. Each keeps its own license;
+the text of each license follows its entry.
 
 ## xdg-ninja
 

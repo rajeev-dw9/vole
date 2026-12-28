@@ -172,7 +172,7 @@ func TestFormatBtrfsLine(t *testing.T) {
 		t.Fatalf("warning = %q", warn)
 	}
 	card := renderDiskCard([]DiskStatus{{Mount: "/", Fstype: "btrfs", Total: 100 * gib, Used: 40 * gib, UsedPercent: 40,
-		Btrfs: &BtrfsAlloc{DataUsed: 1, DataTotal: 2, MetadataUsed: 1, MetadataTotal: 2}}}, DiskIOStatus{}, 0, false)
+		Btrfs: &BtrfsAlloc{DataUsed: 1, DataTotal: 2, MetadataUsed: 1, MetadataTotal: 2}}}, DiskIOStatus{}, 0, false, 0)
 	found := false
 	for _, l := range card.lines {
 		found = found || strings.Contains(l, "BTRFS")

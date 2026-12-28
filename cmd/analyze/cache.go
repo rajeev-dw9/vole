@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cespare/xxhash/v2"
+	"github.com/tw93/mole/internal/xdgdir"
 	"golang.org/x/sys/unix"
 )
 
@@ -46,7 +48,10 @@ import (
 // v17: full Home scans use directory results instead of size-only overview snapshots.
 // v18: folded scans fall back to a filtered stat walk when du fails without a size.
 // v19: Home fallback totals include siblings after a symlinked ~/.cache.
-const cacheSchemaVersion = 19
+// v20: files count the disk space they occupy, not their length; folded folders
+// share the scan's hardlink set and leave directory blocks out, like the walk;
+// large-file lists no longer leave out .sql, .db, .json and other text types.
+const cacheSchemaVersion = 20
 
 type overviewSizeSnapshot struct {
 	Size          int64     `json:"size"`
@@ -369,10 +374,10 @@ func loadOverviewCachedMeasurement(path string) (int64, scanState, error) {
 // moleCacheRoot is the single definition of the shared cache location; both
 // accessors below build on it so the layout is stated once.
 func moleCacheRoot(home string) string {
-	return filepath.Join(home, ".cache", "mole")
+	return filepath.Join(xdgdir.Dir("XDG_CACHE_HOME", filepath.Join(home, ".cache")), "vole")
 }
 
-// getMoleCacheRoot is the shared `~/.cache/mole` directory. The shell side
+// getMoleCacheRoot is the shared `~/.cache/vole` directory. The shell side
 // keeps its own state files there, so nothing may be swept from it wholesale.
 func getMoleCacheRoot() (string, error) {
 	home, err := os.UserHomeDir()
@@ -386,6 +391,7 @@ func getMoleCacheRoot() (string, error) {
 // it was derived from, so a test that repoints HOME still gets a fresh answer.
 type resolvedCacheDir struct {
 	home string
+	xdg  string // $XDG_CACHE_HOME, for the same reason
 	dir  string
 	err  error
 }
@@ -406,12 +412,13 @@ func getCacheDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if resolved := cachedAnalyzerDir.Load(); resolved != nil && resolved.home == home {
+	xdg := os.Getenv("XDG_CACHE_HOME")
+	if resolved := cachedAnalyzerDir.Load(); resolved != nil && resolved.home == home && resolved.xdg == xdg {
 		return resolved.dir, resolved.err
 	}
 
 	dir := filepath.Join(moleCacheRoot(home), analyzerCacheDirName)
-	resolved := &resolvedCacheDir{home: home, dir: dir}
+	resolved := &resolvedCacheDir{home: home, xdg: xdg, dir: dir}
 	if mkErr := os.MkdirAll(dir, 0755); mkErr != nil {
 		resolved.dir, resolved.err = "", mkErr
 	}
@@ -457,6 +464,20 @@ func shouldPersistSubdirCache(result scanResult) bool {
 func removeCacheEntry(path string) {
 	if cachePath, err := getCachePath(path); err == nil {
 		_ = os.Remove(cachePath)
+	}
+}
+
+// clearScanCache drops every recorded folder scan. Overview sizes stay.
+func clearScanCache() {
+	cacheDir, err := getCacheDir()
+	if err != nil {
+		return
+	}
+	entries, _ := os.ReadDir(cacheDir)
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && filepath.Ext(entry.Name()) == ".cache" {
+			_ = os.Remove(filepath.Join(cacheDir, entry.Name()))
+		}
 	}
 }
 
@@ -594,7 +615,7 @@ func pruneAnalyzerCacheDirWithLimits(cacheDir string, now time.Time, maxEntries 
 }
 
 // sweepLegacyAnalyzerCache removes the flat `<hash>.cache` entries the analyzer
-// used to write directly into `~/.cache/mole`, plus the overview snapshot that
+// used to write directly into `~/.cache/vole`, plus the overview snapshot that
 // sat beside them. Everything else in that directory belongs to the shell side
 // and is left alone.
 //
@@ -932,6 +953,22 @@ func invalidateCacheTree(path string) {
 	// One snapshot save for the whole tree: dropping them one at a time
 	// rewrote the entire overview store once per child directory.
 	removeOverviewSnapshots(paths...)
+}
+
+// removeOverviewSnapshotsWithin drops the overview sizes of root, as given and
+// with its links resolved, and of everything below it.
+func removeOverviewSnapshotsWithin(root string) {
+	roots := []string{filepath.Clean(root)}
+	if real, err := filepath.EvalSymlinks(root); err == nil && real != roots[0] {
+		roots = append(roots, real)
+	}
+	_ = updateOverviewSnapshots(func() bool {
+		before := len(overviewSnapshotCache)
+		maps.DeleteFunc(overviewSnapshotCache, func(key string, _ overviewSizeSnapshot) bool {
+			return slices.ContainsFunc(roots, func(root string) bool { return pathIsWithin(key, root) })
+		})
+		return len(overviewSnapshotCache) != before
+	})
 }
 
 func removeOverviewSnapshots(paths ...string) {

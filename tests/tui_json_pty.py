@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the actual mo launcher with a terminal that never replies."""
+"""Exercise the actual vole launcher with a terminal that never replies."""
 
 from contextlib import suppress
 import errno
@@ -59,7 +59,7 @@ def read_json(command, env):
 
 
 def main():
-    launcher = Path(__file__).resolve().parents[1] / "mo"
+    launcher = Path(__file__).resolve().parents[1] / "vole"
     subcommand = sys.argv[1]
     home = Path.home().resolve()
     env = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color"}

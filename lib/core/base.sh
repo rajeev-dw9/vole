@@ -58,6 +58,17 @@ readonly ICON_NAV_DOWN="↓"
 # is not generated on Arch, and a missing locale silently counts bytes.
 readonly MOLE_UTF8_LOCALE="C.UTF-8"
 
+# Every path Vole touches is built from HOME. Without a usable one there is
+# nothing to look at, and "already clean" would be a wrong answer. An extra
+# slash would put "//" into those paths, which every deletion check refuses.
+if [[ "${HOME:-}" != /* || ! -d "${HOME:-}" ]]; then
+    printf '%s\n' "HOME is not set to a folder, so Vole does not know where your files are." >&2
+    exit 1
+fi
+while [[ "$HOME" == *//* ]]; do HOME="${HOME//\/\///}"; done
+[[ "$HOME" == / ]] || HOME="${HOME%/}"
+export HOME
+
 # XDG locations. A relative XDG value, or one holding a rule-table delimiter or
 # control byte, is invalid and ignored.
 mole_xdg_dir() {
@@ -75,7 +86,7 @@ MOLE_CONFIG_HOME="$(mole_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")"
 MOLE_DATA_HOME="$(mole_xdg_dir "${XDG_DATA_HOME:-}" "$HOME/.local/share")"
 MOLE_STATE_HOME="$(mole_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")"
 readonly MOLE_CACHE_HOME MOLE_CONFIG_HOME MOLE_DATA_HOME MOLE_STATE_HOME
-readonly MOLE_STATE_DIR="$MOLE_STATE_HOME/mole"
+readonly MOLE_STATE_DIR="$MOLE_STATE_HOME/vole"
 readonly MOLE_TRASH_DIR="$MOLE_DATA_HOME/Trash"
 
 # Run an external tool with a fixed C locale before parsing what it prints.
@@ -177,44 +188,14 @@ mole_display_path() {
     fi
 }
 
-# 0 when this Mole runs from the tree install.sh installs (~/.local/share/mole),
-# not a source checkout or another copy. mo update refuses to run otherwise and
-# the update notice stays quiet, so both ask this one question.
+# 0 when this copy runs from the installed tree (~/.local/share/vole), not a
+# source checkout or another copy. vole --version names the install by it.
 mole_runs_installed_tree() {
     [[ -n "${SCRIPT_DIR:-}" && ! -d "$SCRIPT_DIR/.git" ]] || return 1
     local here there
     here=$(readlink -e -- "$SCRIPT_DIR" 2> /dev/null) || return 1
-    there=$(readlink -e -- "$MOLE_DATA_HOME/mole" 2> /dev/null) || return 1
+    there=$(readlink -e -- "$MOLE_DATA_HOME/vole" 2> /dev/null) || return 1
     [[ -n "$here" && "$here" == "$there" ]]
-}
-
-# What mo update should do with the latest release $1 (X.Y.Z) over the
-# installed version $2, by the numeric X.Y.Z core only (sort -V puts
-# 0.1.0-rc1 above 0.1.0 and "unknown" above 1.0.0). Prints one word:
-# install (latest is newer, or the installed version is a prerelease of the
-# same core, or not a version at all), current (same version), or newer (the
-# installed core is above the latest: never downgrade).
-mole_update_verdict() {
-    local latest="$1" current="$2" i
-    local -a l c
-    [[ "$latest" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
-    l=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
-    if [[ ! "$current" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
-        echo install
-        return 0
-    fi
-    c=("${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}")
-    local suffix="${BASH_REMATCH[4]}"
-    for i in 0 1 2; do
-        if ((10#${l[i]} > 10#${c[i]})); then
-            echo install
-            return 0
-        elif ((10#${l[i]} < 10#${c[i]})); then
-            echo newer
-            return 0
-        fi
-    done
-    if [[ -n "$suffix" ]]; then echo install; else echo current; fi
 }
 
 # Where processes are read from (tests point it at a fake tree).
@@ -252,6 +233,32 @@ mole_pid_mine() {
     [[ -n "$_MOLE_UID" ]] || _MOLE_UID=$(id -u)
     mole_proc_status_field "$1" Uid uid || return 1
     [[ "$uid" == "$_MOLE_UID" ]]
+}
+
+# Reads every process's executable with one find instead of one readlink each
+# into _MOLE_PROC_EXES (key: the process's /proc folder, value empty when the
+# link cannot be read). Read again for each question, right before the loop
+# that asks it: only the forks are saved, never the freshness.
+declare -gA _MOLE_PROC_EXES=()
+mole_read_proc_exes() {
+    local _link _exe
+    _MOLE_PROC_EXES=()
+    # find exits 1 when a process ends meanwhile or hides its link.
+    while IFS= read -r -d '' _link && IFS= read -r -d '' _exe; do
+        _MOLE_PROC_EXES[${_link%/exe}]="$_exe"
+    done < <(find "$_MOLE_PROC_ROOT"/[0-9]*/exe -maxdepth 0 -printf '%p\0%l\0' 2> /dev/null || true)
+}
+
+# Sets the variable named $1 to the executable of process folder $2, from the
+# last mole_read_proc_exes, or read now for a process that is newer than it.
+# 1, and an empty value, when it cannot be read.
+mole_proc_exe() {
+    local _got="${_MOLE_PROC_EXES[$2]-}"
+    if [[ -z "$_got" && -z "${_MOLE_PROC_EXES[$2]+read}" ]]; then
+        _got=$(readlink -- "$2/exe" 2> /dev/null) || _got=""
+    fi
+    printf -v "$1" '%s' "$_got"
+    [[ -n "$_got" ]]
 }
 
 # Process running check by exact process name. Returns 0 when running, 1 when
@@ -311,12 +318,13 @@ _mole_long_process_running() {
 # /usr/lib/code/out/main.js, /usr/bin/discord runs /opt/discord/Discord).
 # Directories in the list count only as /usr/lib/<x> or /opt/<x>, the
 # folders a single package owns; /usr/lib itself belongs to every package.
-# A token --opt=/path counts by its path. A process whose executable cannot be
+# A token --opt=/path counts by its path, a class path (/a.jar:/b.jar) by each
+# of its parts. A process whose executable cannot be
 # read (non-dumpable) and whose argv names no listed file is matched by its
 # comm against the first 15 bytes of the list's executables: 2, cannot tell.
 # 1 when none does, 2 when /proc cannot be read.
 mole_files_running() {
-    local list="$1" line pid exe word comm rc=1
+    local list="$1" line pid exe word part comm rc=1
     local -A own=() short=()
     while IFS= read -r line; do
         [[ "$line" == /* ]] || continue
@@ -338,13 +346,21 @@ mole_files_running() {
     local -A short15=()
     for name in "${!short[@]}"; do short15[${name:0:15}]=1; done
     [[ -d "$_MOLE_PROC_ROOT/self" ]] || return 2
+    mole_read_proc_exes
     for pid in "$_MOLE_PROC_ROOT"/[0-9]*; do
         mole_pid_mine "$pid" || continue
-        exe=$(readlink -- "$pid/exe" 2> /dev/null) || exe=""
+        mole_proc_exe exe "$pid" || true
         exe="${exe% (deleted)}"
         [[ -n "$exe" && -n "${own[$exe]:-}" ]] && return 0
         while IFS= read -r -d '' word; do
             [[ "$word" == -*=/* ]] && word="${word#*=}"
+            part="$word"
+            while [[ "$part" == *:* ]]; do
+                line="${part%%:*}"
+                part="${part#*:}"
+                [[ "$line" == /?* && -n "${own[$line]:-}" ]] && return 0
+                [[ "$part" == /?* && -n "${own[$part]:-}" ]] && return 0
+            done
             [[ "$word" == /* ]] || continue
             word="${word%/}"
             # "/" itself (bwrap --bind / /) leaves an empty key; under set -u
@@ -369,6 +385,7 @@ mole_snap_running() {
     local name="$1" pid line exe readable rc=1
     [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || return 2
     [[ -d "$_MOLE_PROC_ROOT/self" ]] || return 2
+    mole_read_proc_exes
     for pid in "$_MOLE_PROC_ROOT"/[0-9]*; do
         mole_pid_mine "$pid" || continue
         readable=false
@@ -376,12 +393,22 @@ mole_snap_running() {
             readable=true
             [[ "$line" == *"/snap.$name."* ]] && return 0
         done 2> /dev/null < "$pid/cgroup" || true
-        if exe=$(readlink -- "$pid/exe" 2> /dev/null); then
+        if mole_proc_exe exe "$pid"; then
             [[ "$exe" == "/snap/$name/"* ]] && return 0
         fi
         [[ "$readable" == false && -d "$pid" ]] && rc=2
     done
     return "$rc"
+}
+
+# 0 when snap has a daemon to ask. Without its socket (snapd stopped, masked,
+# or a container that only has the program) every `snap list` waits out its
+# whole timeout. systemd listens on the socket for snapd, so it is there even
+# while the daemon itself idles.
+# Set here, never read from the environment; tests reassign it.
+MOLE_SNAPD_SOCKET=/run/snapd.socket
+mole_snapd_present() {
+    command -v snap > /dev/null 2>&1 && [[ -S "$MOLE_SNAPD_SOCKET" ]]
 }
 
 # 0 when apt, dpkg or a frontend runs (as root, so any user), 1 when none
@@ -454,9 +481,10 @@ mole_exe_running() {
     short="${want##*/}"
     short="${short:0:15}"
     [[ -d "$_MOLE_PROC_ROOT/self" ]] || return 2
+    mole_read_proc_exes
     for pid in "$_MOLE_PROC_ROOT"/[0-9]*; do
         mole_pid_mine "$pid" || continue
-        if exe=$(readlink -- "$pid/exe" 2> /dev/null); then
+        if mole_proc_exe exe "$pid"; then
             [[ "${exe% (deleted)}" == "$want" ]] && return 0
             continue
         fi
@@ -467,6 +495,81 @@ mole_exe_running() {
         [[ -n "$comm" && "$comm" == "$short" ]] && rc=2
     done
     return "$rc"
+}
+
+# The inside of a JSON string for any bytes: control characters are escaped
+# and bytes that are not UTF-8 become U+FFFD, so a strict parser reads it.
+mole_json_escape() {
+    local value="${1:-}"
+    local LC_ALL=C
+
+    if [[ "$value" != *[![:print:]]* && "$value" != *[\"\\]* ]]; then
+        printf '%s' "$value"
+        return
+    fi
+
+    local char code idx width offset byte second_min second_max
+
+    idx=0
+    while [[ "$idx" -lt "${#value}" ]]; do
+        char="${value:$idx:1}"
+        case "$char" in
+            "\\") printf '%s' "\\\\" ;;
+            "\"") printf '%s' "\\\"" ;;
+            $'\b') printf '%s' "\\b" ;;
+            $'\f') printf '%s' "\\f" ;;
+            $'\n') printf '%s' "\\n" ;;
+            $'\r') printf '%s' "\\r" ;;
+            $'\t') printf '%s' "\\t" ;;
+            *)
+                printf -v code '%d' "'$char"
+                if [[ "$code" -lt 0 ]]; then
+                    code=$((code + 256))
+                fi
+                if [[ "$code" -lt 32 || "$code" -eq 127 ]]; then
+                    printf '\\u%04x' "$code"
+                elif [[ "$code" -lt 128 ]]; then
+                    printf '%s' "$char"
+                else
+                    # Bash holds filename bytes, but JSON strings require UTF-8.
+                    # Keep canonical scalar sequences; replace each invalid byte.
+                    width=0
+                    second_min=128
+                    second_max=191
+                    if [[ "$code" -ge 194 && "$code" -le 223 ]]; then
+                        width=2
+                    elif [[ "$code" -ge 224 && "$code" -le 239 ]]; then
+                        width=3
+                        [[ "$code" -ne 224 ]] || second_min=160
+                        [[ "$code" -ne 237 ]] || second_max=159
+                    elif [[ "$code" -ge 240 && "$code" -le 244 ]]; then
+                        width=4
+                        [[ "$code" -ne 240 ]] || second_min=144
+                        [[ "$code" -ne 244 ]] || second_max=143
+                    fi
+                    if [[ $((idx + width)) -gt "${#value}" ]]; then
+                        width=0
+                    fi
+                    for ((offset = 1; offset < width; offset++)); do
+                        printf -v byte '%d' "'${value:$((idx + offset)):1}"
+                        byte=$((byte & 255))
+                        if [[ "$byte" -lt 128 || "$byte" -gt 191 ]] ||
+                            { [[ "$offset" -eq 1 ]] && [[ "$byte" -lt "$second_min" || "$byte" -gt "$second_max" ]]; }; then
+                            width=0
+                            break
+                        fi
+                    done
+                    if [[ "$width" -gt 0 ]]; then
+                        printf '%s' "${value:$idx:$width}"
+                        idx=$((idx + width))
+                        continue
+                    fi
+                    printf '%s' '\ufffd'
+                fi
+                ;;
+        esac
+        idx=$((idx + 1))
+    done
 }
 
 # Lowercase A-Z only, without a fork: under LC_ALL=C bash's ${v,,} leaves
@@ -789,7 +892,12 @@ mole_read_optional_config() {
     [[ "$path" == /* ]] || return 1
     if [[ -e "$path" || -L "$path" ]]; then
         [[ -f "$path" && -r "$path" ]] || return 1
-        cat -- "$path" 2> /dev/null
+        # A NUL byte means UTF-16 or a binary file: bash would drop it and
+        # read garbage, so the lines the user wrote would silently not count.
+        [[ "$(LC_ALL=C tr -cd '\0' < "$path" 2> /dev/null | wc -c)" -eq 0 ]] || return 1
+        # Some editors start a UTF-8 file with a byte order mark, which would
+        # become part of the first entry.
+        cat -- "$path" 2> /dev/null | LC_ALL=C sed $'1s/^\xef\xbb\xbf//'
         return $?
     fi
     parent="${path%/*}"

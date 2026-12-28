@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Vole mark in one colour, for places that recolour icons: the V and its cut
+       tip without the tile. Original artwork for the Vole project, GPL-3.0. -->
+  <path d="M1 1.700h4.650l2.300 6.100 1.200-3.050h4.650L10.200 14.300H6z" fill="#2e3436"/>
+  <path d="M10.250 1.700H15l-.75 2H9.500z" fill="#2e3436"/>
+</svg>

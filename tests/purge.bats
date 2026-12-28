@@ -64,7 +64,7 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
         done
     '
     [ "$status" -eq 0 ]
-    [ "$output" = $'broken=could not be checked in time\nnormal=ok' ]
+    [ "$output" = $'broken=could not be checked\nnormal=ok' ]
 }
 
 @test "purge repository probes discard partial roots and keep scanning other projects" {
@@ -77,9 +77,9 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     export REAL_TIMEOUT
     REAL_TIMEOUT=$(command -v timeout)
     fake_command timeout '
-        if [[ "$1" == 7 ]]; then
-            case "$STAGE:$2:$3:$4:$5" in
-                "git:git:-C:$HOME/www/slow:rev-parse" | "path:readlink:-e:--:$HOME/www/slow")
+        if [[ "$1 $2" == "--foreground 7" ]]; then
+            case "$STAGE:$3:${*:4:4}" in
+                "git:git:-c core.fsmonitor=false -C $HOME/www/slow" | "path:readlink:-e -- $HOME/www/slow")
                     # The prefix alone is a valid repository, but the probe timed out.
                     echo "$HOME/www/slow"
                     exit 124
@@ -96,12 +96,13 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
             done
         '
         [ "$status" -eq 0 ]
-        [ "$output" = $'slow=could not be checked in time\nother=ok' ] || { echo "$stage: $output"; return 1; }
+        [ "$output" = $'slow=could not be checked\nother=ok' ] || { echo "$stage: $output"; return 1; }
     done
 }
 
 @test "authored content keeps a folder: a repository, keypairs, files git tracks" {
     for n in a b c; do mkdir -p "$HOME/www/$n/target/x"; echo x > "$HOME/www/$n/Cargo.toml"; done
+    echo '{}' | tee "$HOME/www/a/target/.rustc_info.json" > "$HOME/www/b/target/.rustc_info.json"
     mkdir -p "$HOME/www/a/target/x/.git"
     echo '[]' > "$HOME/www/b/target/deploy-keypair.json"
     git -C "$HOME/www/c" init -q
@@ -117,7 +118,7 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     echo "gitdir: $TEST_ROOT/gone/.git/worktrees/e" > "$HOME/www/e/.git"
     purge_run 'for n in a b c d; do r=$(mole_purge_refusal "$HOME/www/$n/target"); echo "$n=$r"; done
         echo "e=$(mole_purge_refusal "$HOME/www/e/build")"'
-    [[ "$output" == *"e=could not be checked in time"* ]]
+    [[ "$output" == *"e=could not be checked"* ]]
     [[ "$output" == *"a=holds tracked or authored files"* ]]
     [[ "$output" == *"b=holds tracked or authored files"* ]]
     [[ "$output" == *"c=holds tracked or authored files"* ]]
@@ -141,7 +142,9 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     mkdir -p "$repo/pkg[1]/target" "$repo/pkg1/target"
     git -C "$repo" init -q
     touch "$repo/pkg[1]/target/source" "$repo/pkg1/target/cache"
-    git -C "$repo" add -f -- ':(literal)pkg[1]/target/source'
+    echo /pkg1/target > "$repo/.gitignore"
+    touch "$repo/pkg1/Cargo.toml"
+    git -C "$repo" add -f -- ':(literal)pkg[1]/target/source' pkg1/Cargo.toml
     local mode
     for mode in GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; do
         export "$mode=1"
@@ -216,7 +219,7 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     export REAL_TIMEOUT
     REAL_TIMEOUT=$(command -v timeout)
     fake_command timeout '
-        if [[ "${TIME_OUT_ACTIVITY:-}" == yes && "$2" == find && "$3" == "$HOME/www/app/node_modules" ]]; then
+        if [[ "${TIME_OUT_ACTIVITY:-}" == yes && "$3" == find && "$4" == "$HOME/www/app/node_modules" ]]; then
             for arg in "$@"; do
                 if [[ "$arg" == -mtime ]]; then
                     printf "activity timeout\n" >> "$HOME/probe.log"
@@ -251,7 +254,7 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     [ -f "$artifact/left-pad/.DS_Store" ]
 }
 
-@test "a process working in the project marks it busy; Mole's own shells do not" {
+@test "a process working in the project marks it busy; Vole's own shells do not" {
     make_node_project "$HOME/www/busy"
     make_node_project "$HOME/www/idle"
     (cd "$HOME/www/busy" && exec sleep 30) &
@@ -302,15 +305,15 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
 }
 
 @test "roots: config paths with ~, never / or the home itself, nested roots folded, unreadable file refused" {
-    mkdir -p "$HOME/www/inner" "$HOME/work" "$HOME/.config/mole"
-    printf '%s\n' '# comment' '~/www' '~/www/inner' "$HOME/work" '/' '~' '~/missing' "$(dirname "$HOME")" > "$HOME/.config/mole/purge_paths"
+    mkdir -p "$HOME/www/inner" "$HOME/work" "$HOME/.config/vole"
+    printf '%s\n' '# comment' '~/www' '~/www/inner' "$HOME/work" '/' '~' '~/missing' "$(dirname "$HOME")" > "$HOME/.config/vole/purge_paths"
     purge_run 'mole_purge_load_roots; printf "root=%s\n" "${MOLE_PURGE_ROOTS[@]}"; echo "config=$MOLE_PURGE_ROOTS_FROM_CONFIG"'
     [ "$status" -eq 0 ]
     [ "$(grep -c '^root=' <<< "$output")" -eq 2 ]
     [[ "$output" == *"root=$HOME/www"* ]]
     [[ "$output" == *"root=$HOME/work"* ]]
     [[ "$output" == *"config=true"* ]]
-    chmod 000 "$HOME/.config/mole/purge_paths"
+    chmod 000 "$HOME/.config/vole/purge_paths"
     purge_run 'rc=0; mole_purge_load_roots || rc=$?; echo "rc=$rc"'
     [[ "$output" == *"rc=2"* ]]
 }
@@ -336,9 +339,9 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
 }
 
 @test "purge path records never redirect a resolved root to a shorter sibling" {
-    mkdir -p "$HOME/.config/mole" "$HOME/code" "$HOME/code"$'\n' "$HOME/other"
+    mkdir -p "$HOME/.config/vole" "$HOME/code" "$HOME/code"$'\n' "$HOME/other"
     ln -s "$HOME/code"$'\n' "$HOME/alias"
-    printf '%s\n' "$HOME/alias" "$HOME/other" > "$HOME/.config/mole/purge_paths"
+    printf '%s\n' "$HOME/alias" "$HOME/other" > "$HOME/.config/vole/purge_paths"
     purge_run 'mole_purge_load_roots; printf "%s\n" "${MOLE_PURGE_ROOTS[@]}"'
     [ "$status" -eq 0 ]
     [ "$output" = "$HOME/other" ]
@@ -400,9 +403,9 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     [ -d "$HOME/www/app/node_modules/.cache/data" ]
 }
 
-@test "mo purge --paths names a default folder that exists and no listed folder covers" {
-    mkdir -p "$HOME/work/client" "$HOME/dev" "$HOME/Projects/app" "$HOME/.config/mole"
-    printf '%s\n' '~/work' '~/Projects' > "$HOME/.config/mole/purge_paths"
+@test "vole purge --paths names a default folder that exists and no listed folder covers" {
+    mkdir -p "$HOME/work/client" "$HOME/dev" "$HOME/Projects/app" "$HOME/.config/vole"
+    printf '%s\n' '~/work' '~/Projects' > "$HOME/.config/vole/purge_paths"
     purge_run 'show_paths < /dev/null'
     [ "$status" -eq 0 ]
     [[ "$output" == *"~/work"* ]]
@@ -412,32 +415,32 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     [[ "$output" != *"~/www"* ]]
 }
 
-@test "mo purge --paths adds no note while the folders are found automatically" {
+@test "vole purge --paths adds no note while the folders are found automatically" {
     mkdir -p "$HOME/dev"
     purge_run 'show_paths < /dev/null'
     [ "$status" -eq 0 ]
     [[ "$output" != *"not in your config"* ]]
 }
 
-@test "mo purge: outside a terminal it needs --yes or --dry-run" {
+@test "vole purge: outside a terminal it needs --yes or --dry-run" {
     make_node_project "$HOME/www/app"
-    run bash "$REPO/mole" purge < /dev/null
+    run bash "$REPO/vole" purge < /dev/null
     [ "$status" -eq 1 ]
     [[ "$output" == *"needs a terminal"* ]]
     [ -d "$HOME/www/app/node_modules" ]
 }
 
-@test "mo purge --dry-run lists what would go and keeps everything" {
+@test "vole purge --dry-run lists what would go and keeps everything" {
     make_node_project "$HOME/www/old"
     make_node_project "$HOME/www/new"
     touch "$HOME/www/new/node_modules"
-    run bash "$REPO/mole" purge --dry-run < /dev/null
+    run bash "$REPO/vole" purge --dry-run < /dev/null
     [ "$status" -eq 0 ]
     [[ "$output" == *"~/www/old"*"node_modules"*"dry"* ]]
     [[ "$output" == *"~/www/new"*"changed this week, kept unless picked"* ]]
     [[ "$output" == *"Would free:"*"1 folder"* ]]
     [ -d "$HOME/www/old/node_modules" ]
-    [ ! -s "$HOME/.local/state/mole/operations.log" ]
+    [ ! -s "$HOME/.local/state/vole/operations.log" ]
 }
 
 @test "a refusal probe that prints nothing keeps the folder" {
@@ -447,7 +450,7 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     [[ "$output" == *"kept=could not be checked"* ]]
 }
 
-@test "mo purge --yes removes old build output, keeps recent and busy projects, logs each" {
+@test "vole purge --yes removes old build output, keeps recent and busy projects, logs each" {
     make_node_project "$HOME/www/old"
     make_node_project "$HOME/www/new"
     make_node_project "$HOME/www/busy"
@@ -455,20 +458,24 @@ age() { find "$1" -exec touch -h -d '30 days ago' {} +; }
     (cd "$HOME/www/busy" && exec sleep 30) &
     OWNER_PID=$!
     sleep 0.2
-    run bash "$REPO/mole" purge --yes < /dev/null
+    mkdir -p "$HOME/.cache/vole/analyzer"
+    touch "$HOME/.cache/vole/analyzer/ab.cache"
+    run bash "$REPO/vole" purge --yes < /dev/null
     [ "$status" -eq 0 ]
     [ ! -e "$HOME/www/old/node_modules" ]
+    # Analyze measures again.
+    [ ! -e "$HOME/.cache/vole/analyzer/ab.cache" ]
     [ -f "$HOME/www/old/package.json" ]
     [ -d "$HOME/www/new/node_modules" ]
     [ -d "$HOME/www/busy/node_modules" ]
     [[ "$output" == *"Purge complete"* ]]
-    grep -q "\[purge run=[0-9-]*\] REMOVED $HOME/www/old/node_modules (" "$HOME/.local/state/mole/operations.log"
-    run bash "$REPO/mole" history --json
+    grep -q "\[purge run=[0-9-]*\] REMOVED $HOME/www/old/node_modules (" "$HOME/.local/state/vole/operations.log"
+    run bash "$REPO/vole" history --json
     [ "$status" -eq 0 ]
     [[ "$output" == *'"command": "purge"'*'"removed": 1'* ]]
 }
 
-@test "mo purge --yes: a folder that changed after the scan is kept" {
+@test "vole purge --yes: a folder that changed after the scan is kept" {
     make_node_project "$HOME/www/app"
     # A busy or incomplete process snapshot would short-circuit the age recheck.
     purge_run 'mole_purge_other_pids() { echo "$MOLE_PURGE_PIDS_DONE"; }
@@ -745,7 +752,7 @@ rc=2 ok=false"* ]]
     [[ "$output" == *"in=137 out=137"* ]]
 }
 
-@test "mo purge --dry-run exits with signal status instead of misreporting unreadable config" {
+@test "vole purge --dry-run exits with signal status instead of misreporting unreadable config" {
     make_node_project "$HOME/www/app"
     mkdir -p "$TEST_ROOT/bin"
     cat > "$TEST_ROOT/bin/timeout" << 'EOF'
@@ -753,15 +760,15 @@ rc=2 ok=false"* ]]
 exit 137
 EOF
     chmod +x "$TEST_ROOT/bin/timeout"
-    PATH="$TEST_ROOT/bin:$PATH" run bash "$REPO/mole" purge --dry-run < /dev/null
+    PATH="$TEST_ROOT/bin:$PATH" run bash "$REPO/vole" purge --dry-run < /dev/null
     [ "$status" -eq 137 ]
     [[ "$output" != *"Cannot read"* ]]
     [[ "$output" != *"No build output to remove"* ]]
 }
 
 @test "config IO: an unresolved purge file never enables default discovery" {
-    mkdir -p "$HOME/.config/mole" "$HOME/Projects"
-    ln -s "$HOME/missing" "$HOME/.config/mole/purge_paths"
+    mkdir -p "$HOME/.config/vole" "$HOME/Projects"
+    ln -s "$HOME/missing" "$HOME/.config/vole/purge_paths"
     purge_run 'rc=0; mole_purge_load_roots || rc=$?; echo "$rc:${#MOLE_PURGE_ROOTS[@]}"'
     [ "$output" = "2:0" ]
     printf '~/Projects' > "$HOME/missing"
@@ -770,8 +777,8 @@ EOF
 }
 
 @test "config IO: a failed purge file read never scans a partial list" {
-    mkdir -p "$HOME/.config/mole" "$HOME/Projects"
-    echo '~/Projects' > "$HOME/.config/mole/purge_paths"
+    mkdir -p "$HOME/.config/vole" "$HOME/Projects"
+    echo '~/Projects' > "$HOME/.config/vole/purge_paths"
     purge_run '
         cat() { echo "$HOME/Projects"; return 1; }
         rc=0
@@ -779,4 +786,495 @@ EOF
         echo "$rc:${#MOLE_PURGE_ROOTS[@]}"
     '
     [ "$output" = "2:0" ]
+}
+
+@test "source git reports as new keeps build, dist, vendor and target, committed repository or not" {
+    local repo
+    for repo in fresh committed; do
+        mkdir -p "$HOME/www/$repo"/{build,dist,vendor/mylib,target}
+        echo '{}' > "$HOME/www/$repo/package.json"
+        echo '{}' > "$HOME/www/$repo/composer.json"
+        echo x > "$HOME/www/$repo/Cargo.toml"
+        echo src > "$HOME/www/$repo/build/deploy.sh"
+        echo src > "$HOME/www/$repo/dist/main.py"
+        echo src > "$HOME/www/$repo/vendor/mylib/patch.php"
+        echo src > "$HOME/www/$repo/target/notes.rs"
+        git -C "$HOME/www/$repo" init -q
+    done
+    git -C "$HOME/www/committed" add package.json
+    git -C "$HOME/www/committed" -c user.name=t -c user.email=t@invalid commit -qm x
+    age "$HOME/www"
+    run bash "$REPO/vole" purge --yes < /dev/null
+    [ "$status" -eq 0 ]
+    for repo in fresh committed; do
+        [ -f "$HOME/www/$repo/build/deploy.sh" ]
+        [ -f "$HOME/www/$repo/dist/main.py" ]
+        [ -f "$HOME/www/$repo/vendor/mylib/patch.php" ]
+        [ -f "$HOME/www/$repo/target/notes.rs" ]
+    done
+    # The same folder in .gitignore is build output again.
+    printf '%s\n' /dist > "$HOME/www/fresh/.gitignore"
+    purge_run 'echo "dist=$(mole_purge_refusal "$HOME/www/fresh/dist")"; echo "build=$(mole_purge_refusal "$HOME/www/fresh/build")"'
+    [ "$output" = $'dist=ok\nbuild=holds tracked or authored files' ]
+}
+
+@test "Terraform state keeps .terragrunt-cache; the backend pointer in .terraform does not" {
+    local n
+    for n in local backup remote; do
+        mkdir -p "$HOME/www/$n/.terragrunt-cache/a/b/.terraform"
+        echo x > "$HOME/www/$n/terragrunt.hcl"
+        echo '{}' > "$HOME/www/$n/.terragrunt-cache/a/b/.terraform/terraform.tfstate"
+    done
+    echo '{}' > "$HOME/www/local/.terragrunt-cache/a/b/terraform.tfstate"
+    echo '{}' > "$HOME/www/backup/.terragrunt-cache/a/b/terraform.tfstate.backup"
+    purge_run 'for n in local backup remote; do echo "$n=$(mole_purge_refusal "$HOME/www/$n/.terragrunt-cache")"; done'
+    [ "$output" = $'local=holds tracked or authored files\nbackup=holds tracked or authored files\nremote=ok' ]
+}
+
+@test "a project its repository ignores keeps vendor, build and dist" {
+    local site="$HOME/www/site" plugin="$HOME/www/site/wp-content/plugins/shop" d
+    mkdir -p "$plugin"/{vendor,build,dist,node_modules} "$site/app/dist"
+    echo '{}' > "$plugin/package.json"
+    echo '{}' > "$plugin/composer.json"
+    echo '{}' > "$site/app/package.json"
+    echo shipped | tee "$plugin/vendor/autoload.php" "$plugin/build/a.js" "$plugin/dist/a.js" "$site/app/dist/a.js" > /dev/null
+    printf '%s\n' 'wp-content/plugins/' dist > "$site/.gitignore"
+    git -C "$site" init -q
+    purge_run 'for d in wp-content/plugins/shop/{vendor,build,dist} app/dist; do echo "${d##*/}=$(mole_purge_refusal "$HOME/www/site/$d")"; done'
+    [ "$output" = $'vendor=holds tracked or authored files\nbuild=holds tracked or authored files\ndist=holds tracked or authored files\ndist=ok' ]
+}
+
+@test "a workspace member named target is source, not Cargo or Maven output" {
+    mkdir -p "$HOME/www"/{crate,plainsrc,real}/target
+    touch "$HOME/www"/{crate,plainsrc,real}/Cargo.toml "$HOME/www/crate/target/Cargo.toml"
+    mkdir "$HOME/www/plainsrc/target/src" "$HOME/www/real/target/debug"
+    echo '{}' > "$HOME/www/real/target/.rustc_info.json"
+    purge_run 'for n in crate plainsrc real; do echo "$n=$(mole_purge_refusal "$HOME/www/$n/target")"; done'
+    [ "$output" = $'crate=not build output\nplainsrc=not build output\nreal=ok' ]
+}
+
+@test "outside git, target needs the marks Cargo or Maven leaves in it" {
+    local n
+    for n in crate notes cargo maven mixed; do mkdir -p "$HOME/www/$n/target/x/src"; done
+    touch "$HOME/www"/{crate,cargo}/Cargo.toml "$HOME/www"/{notes,maven,mixed}/pom.xml
+    touch "$HOME/www/crate/target/x/Cargo.toml" "$HOME/www/crate/target/x/src/main.rs" "$HOME/www/notes/target/notes.md"
+    echo 'Signature: 8a477f597d28d172789f06886806bc55' | tee "$HOME/www/cargo/target/CACHEDIR.TAG" > "$HOME/www/mixed/target/CACHEDIR.TAG"
+    mkdir "$HOME/www/maven/target/classes"
+    purge_run 'for n in crate notes cargo maven mixed; do echo "$n=$(mole_purge_refusal "$HOME/www/$n/target")"; done'
+    [ "$output" = $'crate=not build output\nnotes=not build output\ncargo=ok\nmaven=ok\nmixed=not build output' ] || { echo "$output"; return 1; }
+}
+
+@test "a hand-written cmake-build- folder is source, inside and outside git" {
+    local p
+    for p in plain repo; do
+        mkdir -p "$HOME/www/$p"/cmake-build-{support,debug,new}
+        echo x > "$HOME/www/$p/CMakeLists.txt"
+        echo x > "$HOME/www/$p/cmake-build-support/toolchain.cmake"
+        echo x | tee "$HOME/www/$p/cmake-build-debug/CMakeCache.txt" > "$HOME/www/$p/cmake-build-new/CMakeCache.txt"
+    done
+    echo cmake-build-debug/ > "$HOME/www/repo/.gitignore"
+    git -C "$HOME/www/repo" init -q
+    git -C "$HOME/www/repo" add CMakeLists.txt .gitignore
+    age "$HOME/www"
+    purge_run 'for d in {plain,repo}/cmake-build-{support,debug,new}; do echo "$d=$(mole_purge_refusal "$HOME/www/$d")"; done'
+    [ "$output" = 'plain/cmake-build-support=not build output
+plain/cmake-build-debug=ok
+plain/cmake-build-new=ok
+repo/cmake-build-support=not build output
+repo/cmake-build-debug=ok
+repo/cmake-build-new=holds tracked or authored files' ] || { echo "$output"; return 1; }
+    run bash "$REPO/vole" purge --yes < /dev/null
+    [ -f "$HOME/www/plain/cmake-build-support/toolchain.cmake" ]
+    [ -f "$HOME/www/repo/cmake-build-support/toolchain.cmake" ]
+    [ ! -e "$HOME/www/plain/cmake-build-debug" ]
+}
+
+# ignored_project <name> <.gitignore line>...: a repository whose folders hold
+# files git does not report, with package.json committed by force.
+ignored_project() {
+    local p="$HOME/www/$1"
+    shift
+    mkdir -p "$p"/{build,dist}
+    echo '{}' > "$p/package.json"
+    echo src | tee "$p/build/deploy.sh" > "$p/dist/a.js"
+    printf '%s\n' "$@" > "$p/.gitignore"
+    git -C "$p" init -q
+    git -C "$p" add -f package.json .gitignore
+}
+
+@test "build output is what a .gitignore rule names, not what falls under a rule for everything" {
+    ignored_project allow '*' '!*/' '!.gitignore' '!package.json'
+    ignored_project toplevel '/*' '!/package.json'
+    ignored_project bytype '*.sh' '*.js'
+    ignored_project named 'build/' '/dist'
+    ignored_project content 'build/*' 'dist/**'
+    ignored_project shape '[Bb]uild*/' '**/dist'
+    ignored_project own 'build'
+    # uv and Hatch put this into the dist/ they make.
+    echo '*' > "$HOME/www/own/dist/.gitignore"
+    purge_run 'for n in allow toplevel bytype named content shape own; do
+        echo "$n=$(mole_purge_refusal "$HOME/www/$n/build"),$(mole_purge_refusal "$HOME/www/$n/dist")"; done'
+    kept="holds tracked or authored files"
+    [ "$output" = "allow=$kept,$kept
+toplevel=$kept,$kept
+bytype=$kept,$kept
+named=ok,ok
+content=ok,ok
+shape=ok,ok
+own=ok,ok" ] || { echo "$output"; return 1; }
+}
+
+@test "a plugin its repository ignores keeps its folders after a file was added by force, and so does a new one" {
+    local rule plugin
+    for rule in 'plugins/' 'plugins/*/*'; do
+        rm -rf "$HOME/www/site"
+        plugin="$HOME/www/site/plugins/shop"
+        mkdir -p "$plugin"/{vendor,build,dist} "$HOME/www/site/tools/unpacked/dist"
+        echo '{}' | tee "$plugin/package.json" "$HOME/www/site/tools/unpacked/package.json" > "$plugin/composer.json"
+        echo shipped | tee "$plugin"/{vendor,build,dist}/a > "$HOME/www/site/tools/unpacked/dist/a"
+        printf '%s\n' "$rule" dist > "$HOME/www/site/.gitignore"
+        git -C "$HOME/www/site" init -q
+        git -C "$HOME/www/site" add .gitignore
+        purge_run 'for d in plugins/shop/{vendor,build} tools/unpacked/dist; do echo "$(mole_purge_refusal "$HOME/www/site/$d")"; done | sort | uniq -c'
+        [[ "$output" == *"3 holds tracked or authored files" ]] || { echo "$rule: $output"; return 1; }
+        git -C "$HOME/www/site" add -f plugins/shop/composer.json
+        purge_run 'for d in plugins/shop/{vendor,build}; do echo "$(mole_purge_refusal "$HOME/www/site/$d")"; done | sort | uniq -c'
+        [[ "$output" == *"2 holds tracked or authored files" ]] || { echo "$rule, forced: $output"; return 1; }
+    done
+}
+
+@test "a repository with a damaged .git is never answered for by the one around it" {
+    local n outer="$HOME/www/outer"
+    mkdir -p "$outer"
+    echo build/ > "$outer/.gitignore"
+    git -C "$outer" init -q
+    for n in head empty whole; do
+        mkdir -p "$outer/$n/build"
+        echo '{}' > "$outer/$n/package.json"
+        echo x > "$outer/$n/build/release.sh"
+        git -C "$outer/$n" init -q
+        git -C "$outer/$n" add package.json
+    done
+    git -C "$outer/head" add -f build/release.sh
+    : > "$outer/head/.git/HEAD"
+    rm -rf "$outer/empty/.git"
+    mkdir "$outer/empty/.git"
+    echo build/ > "$outer/whole/.gitignore"
+    purge_run 'for n in head empty whole; do echo "$n=$(mole_purge_refusal "$HOME/www/outer/$n/build")"; done'
+    [ "$output" = $'head=could not be checked\nempty=could not be checked\nwhole=ok' ] || { echo "$output"; return 1; }
+}
+
+@test "a second purge at the same time is refused, a dry run is not" {
+    make_node_project "$HOME/www/app"
+    mkdir -p "$HOME/.local/state/vole"
+    exec 8>> "$HOME/.local/state/vole/purge.lock"
+    flock -n 8
+    run bash "$REPO/vole" purge --yes < /dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Another vole purge is running"* ]] || { echo "$output"; return 1; }
+    [ -d "$HOME/www/app/node_modules" ]
+    run bash "$REPO/vole" purge --dry-run < /dev/null
+    [ "$status" -eq 0 ]
+    exec 8>&-
+    run bash "$REPO/vole" purge --yes < /dev/null
+    [ "$status" -eq 0 ]
+    [ ! -e "$HOME/www/app/node_modules" ]
+}
+
+@test "a scan never runs a program named in a project's own .git/config" {
+    local repo="$HOME/www/evil" n
+    mkdir -p "$repo/node_modules" "$repo/dist" "$repo/dir/sub"
+    printf '#!/bin/sh\necho "$0" >> "%s"\n' "$TEST_ROOT/ran" > "$TEST_ROOT/hook.sh"
+    chmod +x "$TEST_ROOT/hook.sh"
+    make_node_project "$repo"
+    echo dist > "$repo/.gitignore"
+    git -C "$repo" init -q
+    git -C "$repo" config core.fsmonitor "$TEST_ROOT/hook.sh"
+    # The fixture does run the program for a git that is not guarded.
+    git -C "$repo" ls-files > /dev/null
+    [ -s "$TEST_ROOT/ran" ]
+    rm "$TEST_ROOT/ran"
+    purge_run 'for d in node_modules dist; do echo "$d=$(mole_purge_refusal "$HOME/www/evil/$d")"; done'
+    [ "$output" = $'node_modules=ok\ndist=ok' ]
+    [ ! -e "$TEST_ROOT/ran" ]
+
+    # Second route: a sparse index whose folder entry is missing, and a
+    # promisor remote whose uploadpack is the program.
+    git -C "$repo" config --unset core.fsmonitor
+    echo x > "$repo/dir/sub/file"
+    git -C "$repo" add dir package.json
+    git -C "$repo" -c user.name=t -c user.email=t@invalid commit -qm x
+    git -C "$repo" sparse-checkout init --cone --sparse-index > /dev/null 2>&1 || skip "git without a sparse index"
+    git -C "$repo" sparse-checkout set other > /dev/null 2>&1
+    n=$(git -C "$repo" rev-parse HEAD:dir)
+    rm -f "$repo/.git/objects/${n:0:2}/${n:2}"
+    git -C "$repo" config remote.origin.url "$TEST_ROOT"
+    git -C "$repo" config remote.origin.promisor true
+    git -C "$repo" config remote.origin.uploadpack "$TEST_ROOT/hook.sh"
+    git -C "$repo" config extensions.partialClone origin
+    git -C "$repo" config core.repositoryformatversion 1
+    git -C "$repo" ls-files > /dev/null 2>&1 || true
+    [ -s "$TEST_ROOT/ran" ] || skip "this git does not fetch here"
+    rm "$TEST_ROOT/ran"
+    purge_run 'for d in node_modules dist; do echo "$d=$(mole_purge_refusal "$HOME/www/evil/$d")"; done'
+    [ ! -e "$TEST_ROOT/ran" ]
+    [ "$output" = $'node_modules=could not be checked\ndist=could not be checked' ]
+}
+
+@test "roots: a default folder linked into a cloud sync folder is scanned only when listed" {
+    mkdir -p "$HOME/Dropbox/dev/app" "$HOME/.config/vole"
+    ln -s "$HOME/Dropbox/dev" "$HOME/dev"
+    purge_run 'mole_purge_load_roots; echo "n=${#MOLE_PURGE_ROOTS[@]}"'
+    [ "$output" = "n=0" ]
+    echo '~/dev' > "$HOME/.config/vole/purge_paths"
+    purge_run 'mole_purge_load_roots; echo "${MOLE_PURGE_ROOTS[*]}"'
+    [ "$output" = "$HOME/Dropbox/dev" ]
+}
+
+@test "roots: a sync folder that is itself a link is not scanned under its real name" {
+    make_node_project "$HOME/store/dbx/dev/app"
+    make_node_project "$HOME/store/mine"
+    ln -s "$HOME/store/dbx" "$HOME/Dropbox"
+    ln -s Dropbox/dev "$HOME/dev"
+    run bash "$REPO/vole" purge --yes < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" != *dbx* ]] || { echo "$output"; return 1; }
+    [ -d "$HOME/store/dbx/dev/app/node_modules" ]
+    # What lies beside its real place is still found, though the walk passes it.
+    [ ! -e "$HOME/store/mine/node_modules" ]
+    # A list of the user's own is scanned as written.
+    mkdir -p "$HOME/.config/vole"
+    echo '~/dev' > "$HOME/.config/vole/purge_paths"
+    run bash "$REPO/vole" purge --dry-run < /dev/null
+    [[ "$output" == *"~/store/dbx/dev/app"* ]]
+}
+
+@test "roots: purge_paths accepts a BOM and \$HOME, and an unusable line never widens the scan" {
+    make_node_project "$HOME/www/p1"
+    make_node_project "$HOME/keepme/p2"
+    mkdir -p "$HOME/.config/vole"
+    local text
+    for text in $'\xef\xbb\xbf~/www' '$HOME/www' '${HOME}/www' $'~/www\r'; do
+        printf '%s\n' "$text" > "$HOME/.config/vole/purge_paths"
+        purge_run 'mole_purge_load_roots; echo "${MOLE_PURGE_ROOTS[*]} ${#MOLE_PURGE_BAD_LINES[@]}"'
+        [ "$output" = "$HOME/www 0" ] || { echo "$text: $output"; return 1; }
+    done
+    for text in '"~/www"' 'www' '$HOMEwork'; do
+        printf '%s\n' "$text" > "$HOME/.config/vole/purge_paths"
+        run bash "$REPO/vole" purge --yes < /dev/null
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"purge_paths has no usable folder: $text"* ]]
+        [ -d "$HOME/www/p1/node_modules" ]
+        [ -d "$HOME/keepme/p2/node_modules" ]
+        # The editor of the list still opens for it.
+        run bash "$REPO/vole" purge --paths < /dev/null
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"Skipped \"$text\""* ]]
+    done
+    printf '%s\n' 'keepme' '~/www' > "$HOME/.config/vole/purge_paths"
+    run bash "$REPO/vole" purge --yes < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Skipped "keepme"'* ]]
+    [ ! -e "$HOME/www/p1/node_modules" ]
+    [ -d "$HOME/keepme/p2/node_modules" ]
+}
+
+@test "roots: an unreadable folder beside a project does not hide its container" {
+    local n
+    mkdir -p "$HOME/clients/m-app"
+    echo '{}' > "$HOME/clients/m-app/package.json"
+    for n in a b c x y z; do mkdir -m 000 "$HOME/clients/$n-data"; done
+    purge_run 'mole_purge_load_roots; echo "${MOLE_PURGE_ROOTS[*]}"'
+    [ "$output" = "$HOME/clients" ]
+}
+
+@test "activity: a source file edited this week keeps the project's old node_modules unselected" {
+    make_node_project "$HOME/www/app"
+    make_node_project "$HOME/www/quiet"
+    mkdir -p "$HOME/www/app/src" "$HOME/www/quiet"/{.git,.next,data}
+    echo x > "$HOME/www/app/src/a.js"
+    # Not an edit: git's own files, tool output, a folder the user cannot read.
+    touch "$HOME/www/quiet/.git/FETCH_HEAD" "$HOME/www/quiet/.next/x" "$HOME/www/quiet/data/x"
+    chmod 000 "$HOME/www/quiet/data"
+    purge_run 'for n in app quiet; do echo "$n=$(mole_purge_activity "$HOME/www/$n/node_modules")"; done'
+    chmod 700 "$HOME/www/quiet/data"
+    [ "$output" = $'app=recent\nquiet=old' ]
+    rm "$HOME/www/quiet/data/x"
+    # One answer serves every candidate of a project until the caller drops it.
+    purge_run 'mole_purge_activity_of "$HOME/www/quiet/node_modules"; touch "$HOME/www/quiet/new.js"
+        mole_purge_activity_of "$HOME/www/quiet/node_modules"; echo "kept=$MOLE_PURGE_ACTIVITY"
+        MOLE_PURGE_PROJECT_ACTIVITY=(); mole_purge_activity_of "$HOME/www/quiet/node_modules"; echo "fresh=$MOLE_PURGE_ACTIVITY"'
+    [ "$output" = $'kept=old\nfresh=recent' ]
+}
+
+@test "a scan that ran out of time or a folder it could not check is never a green all-clear" {
+    make_node_project "$HOME/www/app"
+    export REAL_FIND
+    REAL_FIND=$(command -v find)
+    fake_command find '
+        for arg in "$@"; do
+            [[ "$arg" == "$SLOW" ]] && exec sleep 20
+        done
+        exec "$REAL_FIND" "$@"'
+    export SLOW=-xdev
+    purge_run 'exec 3> "$HOME/rec"; mole_porcelain_open 3; MOLE_PURGE_WALK_TIMEOUT=1; DRY_RUN=true; main'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"~/www took too long to scan and was skipped"* ]]
+    [[ "$output" == *"No folder could be scanned"* ]]
+    [[ "$output" != *"No build output"* ]]
+    grep -q $'^warn\t~/www took too long' "$HOME/rec"
+    grep -q $'^summary\tdry\t0\t0\t0\t' "$HOME/rec"
+    export SLOW='*-keypair.json'
+    purge_run 'exec 3> "$HOME/rec"; mole_porcelain_open 3; MOLE_PURGE_PROBE_TIMEOUT=1; DRY_RUN=true; main'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"~/www/app/node_modules could not be checked, so it was kept"* ]]
+    [[ "$output" == *"No other build output"* ]]
+    grep -q $'^warn\t~/www/app/node_modules could not be checked' "$HOME/rec"
+    export SLOW=-newer
+    purge_run 'MOLE_PURGE_PROBE_TIMEOUT=1; mole_purge_refusal "$HOME/www/app/node_modules"'
+    [ "$output" = "could not be checked" ]
+}
+
+@test "a folder name can neither cut its row nor send terminal codes" {
+    make_node_project "$HOME/www/my\\code"
+    make_node_project "$HOME/www/"$'d\r\033[2Knothing'
+    # The one target name that may hold any text.
+    mkdir -p "$HOME/www/cm/cmake-build-"$'\033]0;x\a\033[2K'
+    touch "$HOME/www/cm/CMakeLists.txt" "$HOME/www/cm/cmake-build-"$'\033]0;x\a\033[2K'/CMakeCache.txt
+    age "$HOME/www/cm"
+    local args
+    for args in --dry-run --yes; do
+        run bash "$REPO/vole" purge $args < /dev/null
+        [ "$status" -eq 0 ]
+        [[ "$output" == *'~/www/my\code'*KB* ]]
+        [[ "$output" == *'~/www/d\r\x1b[2Knothing'*KB* ]]
+        [[ "$output" != *$'\r'* ]]
+        [[ "$output" != *$'\033[2K'* ]]
+        [[ "$output" == *'cmake-build-\x1b]0;x\x07\x1b[2K'* ]]
+        [[ "$output" != *$'\033]'* ]]
+        [[ "$output" != *$'\a'* ]]
+    done
+    [ ! -e "$HOME/www/my\\code/node_modules" ]
+}
+
+@test "vole purge --paths creates a list that names the vole command" {
+    # A terminal is needed before the editor opens.
+    command -v script > /dev/null 2>&1 || skip "script not available"
+    EDITOR=true run script -qec "bash '$REPO/vole' purge --paths" /dev/null < /dev/null
+    [ -f "$HOME/.config/vole/purge_paths" ] || { echo "$output"; return 1; }
+    [[ "$(head -n 1 "$HOME/.config/vole/purge_paths")" == "# Folders vole purge scans"* ]]
+}
+
+@test "in use: the lookup sets answer as comparing every path did" {
+    mkdir -p "$HOME/www/ws/a" "$HOME/www/mono/pkg" "$HOME/www/alone"
+    touch "$HOME/www/ws/lerna.json" "$HOME/www/mono/package.json"
+    purge_run '
+        ask() {
+            MOLE_PURGE_PROC_PATHS=("$@"); mole_purge_proc_index; MOLE_PURGE_PROC_OK=true
+            for p in ws/a mono/pkg alone; do mole_purge_project_busy "$HOME/www/$p" "$HOME/www" && printf "%s " "$p"; done
+            echo
+        }
+        w="$HOME/www"
+        ask "$w/alone"; ask "$w/alone/x/y" "$w/alone/x/z"; ask "$w/alone-too/x" "$w" "/"
+        ask "$w/mono"; ask "$w/mono/other"; ask "$w/ws"; ask "$w/ws/b/server.js"; ask "$w/ws/a//f" "$w/alone/"
+        ask "$w/alone/x:$(printf "/a%.0s" {1..4000})"; ask'
+    [ "$status" -eq 0 ]
+    [ "$output" = $'alone \nalone \n\nmono/pkg \n\n\nws/a \nws/a alone \nalone ' ] || { printf '%s\n' "$output"; return 1; }
+}
+
+@test "an interrupt during a removal logs the folder, reports it and leaves the rest" {
+    make_node_project "$HOME/www/a"
+    make_node_project "$HOME/www/b"
+    fake_command rm '
+        if [[ "$*" == *node_modules* ]]; then
+            : > "$HOME/rm-started"
+            /bin/rm -f -- "${@: -1}/left-pad/index.js"
+            exec sleep 20
+        fi
+        exec /bin/rm "$@"'
+    # Its own session, as the app starts it, so the signal reaches only this run.
+    setsid bash -c 'exec 3> "$HOME/rec"; exec bash "$MOLE_TEST_REPO/bin/purge.sh" --yes --porcelain 3' < /dev/null > "$HOME/out" 2>&1 &
+    local pid=$! rc=0 i
+    for ((i = 0; i < 150; i++)); do [[ -e "$HOME/rm-started" ]] && break; sleep 0.1; done
+    sleep 0.2
+    kill -TERM -- "-$pid"
+    wait "$pid" || rc=$?
+    /bin/rm -f -- "$TEST_ROOT/bin/rm"
+    hash -r
+    [ "$rc" -eq 130 ] || { echo "rc=$rc"; cat "$HOME/out"; return 1; }
+    grep -Eq $'^failed\t.*/node_modules\tinterrupted, partly removed\t6[0-9]$' "$HOME/rec" || { cat "$HOME/rec"; return 1; }
+    [ "$(grep -c '^failed' "$HOME/rec")" -eq 1 ]
+    [[ "$(tail -n 1 "$HOME/rec")" == $'summary\treal\t0\t0\t1\t'* ]]
+    grep -q "FAILED $HOME/www/.*/node_modules (interrupted)" "$HOME/.local/state/vole/operations.log"
+    grep -q "Purge stopped" "$HOME/out"
+    [ -f "$HOME/www/a/node_modules/left-pad/index.js" ] || [ -f "$HOME/www/b/node_modules/left-pad/index.js" ]
+}
+
+# stop_real_purge <signal>: a real purge in its own session, as the app starts
+# it, gets the signal once $HOME/began exists (none when a stand-in sends it).
+# Sets STOP_RC. TERM, since a shell starts its background commands with INT
+# ignored; the engine treats both alike.
+stop_real_purge() {
+    local pid i
+    STOP_RC=0
+    setsid bash -c 'echo $$ > "$HOME/pid"; exec 3> "$HOME/rec"; exec bash "$MOLE_TEST_REPO/bin/purge.sh" --yes --porcelain 3' < /dev/null > "$HOME/out" 2>&1 &
+    pid=$!
+    for ((i = 0; i < 300; i++)); do [[ -e "$HOME/began" ]] && break; sleep 0.05; done
+    [[ -z "$1" ]] || kill "-$1" -- "$pid"
+    wait "$pid" || STOP_RC=$?
+}
+
+@test "an interrupt during the last check keeps the folder and says so" {
+    make_node_project "$HOME/www/a"
+    # The stat of the check right before rm: `removing` has been written.
+    fake_command stat '
+        if [[ "$*" == "-c %d:%i -- "*node_modules ]] && grep -q "^removing" "$HOME/rec" 2> /dev/null; then
+            : > "$HOME/began"
+            sleep 1
+        fi
+        exec /usr/bin/stat "$@"'
+    # Only the engine gets it: every check passes, and rm would still start.
+    stop_real_purge TERM
+    [ "$STOP_RC" -eq 130 ] || { echo "rc=$STOP_RC"; cat "$HOME/out"; return 1; }
+    [ -f "$HOME/www/a/node_modules/left-pad/index.js" ]
+    grep -q $'^kept\t.*/www/a/node_modules\tstopped before removal$' "$HOME/rec" || { cat "$HOME/rec"; return 1; }
+    [[ "$(tail -n 1 "$HOME/rec")" == $'summary\treal\t0\t0\t0\t'* ]]
+    grep -q "SKIPPED $HOME/www/a/node_modules (stopped before removal)" "$HOME/.local/state/vole/operations.log"
+    grep -q "Nothing was removed" "$HOME/out"
+}
+
+@test "an interrupt that rm never saw still ends rm at once" {
+    make_node_project "$HOME/www/a"
+    fake_command rm '
+        if [[ "$*" == *node_modules* ]]; then
+            : > "$HOME/began"
+            sleep 5
+        fi
+        exec /bin/rm "$@"'
+    # To the engine alone, as when rm was only being started.
+    stop_real_purge TERM
+    /bin/rm -f -- "$TEST_ROOT/bin/rm"
+    hash -r
+    [ "$STOP_RC" -eq 130 ] || { echo "rc=$STOP_RC"; cat "$HOME/out"; return 1; }
+    sleep 0.2
+    [ -f "$HOME/www/a/node_modules/left-pad/index.js" ]
+    grep -q $'^failed\t.*/www/a/node_modules\tinterrupted, partly removed\t' "$HOME/rec" || { cat "$HOME/rec"; return 1; }
+    [[ "$(tail -n 1 "$HOME/rec")" == $'summary\treal\t0\t0\t1\t'* ]]
+    ! grep -q "Terminated" "$HOME/out"
+}
+
+@test "an interrupt while the free space is read still ends in a summary" {
+    make_node_project "$HOME/www/a"
+    fake_command df '
+        if grep -q "^removed" "$HOME/rec" 2> /dev/null && [[ ! -e "$HOME/began" ]]; then
+            : > "$HOME/began"
+            # As the app does it: every process of the run, this one too.
+            pkill -TERM -s "$(cat "$HOME/pid")"
+            sleep 1
+        fi
+        exec /usr/bin/df "$@"'
+    stop_real_purge ""
+    [ "$STOP_RC" -eq 130 ] || { echo "rc=$STOP_RC"; cat "$HOME/out" "$HOME/rec"; return 1; }
+    [ ! -e "$HOME/www/a/node_modules" ]
+    [[ "$(tail -n 1 "$HOME/rec")" =~ ^summary$'\t'real$'\t'1$'\t'[0-9]+$'\t'0$'\t'[1-9][0-9]*$ ]] || { cat "$HOME/rec"; return 1; }
 }

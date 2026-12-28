@@ -16,12 +16,13 @@ import (
 // renderTerminalTooSmall is shown when the dashboard cannot fit the window.
 // It stays within both dimensions so the renderer cannot clip away its
 // explanation; a later resize recomputes the dashboard from the model.
-func renderTerminalTooSmall(width, height int) string {
+func renderTerminalTooSmall(width, height, needHeight int) string {
 	return lipgloss.NewStyle().
 		Width(width).
 		MaxWidth(width).
 		MaxHeight(height).
-		Render("Terminal too small. Enlarge the window to view status.")
+		Render(fmt.Sprintf("Terminal too small: needs %dx%d, this window is %dx%d. Enlarge the window to view status.",
+			width, needHeight, width, height))
 }
 
 var (
@@ -41,7 +42,10 @@ var (
 )
 
 const (
-	colWidth    = 38
+	colWidth = 38
+	// Two columns and the gap renderTwoColumns puts between them.
+	twoColumnsMinWidth = 2*colWidth + 2
+
 	iconCPU     = "◉"
 	iconMemory  = "◫"
 	iconGPU     = "◧"
@@ -501,7 +505,7 @@ func formatMemoryDetailLine(label string, value string, available uint64, cardWi
 	return fmt.Sprintf("%-6s %s · Avail %s", label, value, humanBytesCompact(available))
 }
 
-func renderDiskCard(disks []DiskStatus, io DiskIOStatus, _ uint64, _ bool) cardData {
+func renderDiskCard(disks []DiskStatus, io DiskIOStatus, _ uint64, _ bool, cardWidth int) cardData {
 	var lines []string
 	if len(disks) == 0 {
 		lines = append(lines, subtleStyle.Render("Collecting..."))
@@ -513,7 +517,12 @@ func renderDiskCard(disks []DiskStatus, io DiskIOStatus, _ uint64, _ bool) cardD
 			}
 			for i, d := range list {
 				label := diskLabel(prefix, i, len(list))
-				lines = append(lines, formatDiskLine(label, d))
+				line := formatDiskLine(label, d)
+				if cardWidth > 0 && lipgloss.Width(line) > cardWidth {
+					// A cut line would show "26" for "26G free".
+					line = formatDiskFreeLine(label, d)
+				}
+				lines = append(lines, line)
 			}
 		}
 		addGroup("INTR", internal)
@@ -560,11 +569,13 @@ func formatDiskLine(label string, d DiskStatus) string {
 	}
 	bar := progressBar(d.UsedPercent)
 	used := humanBytesShort(d.Used)
-	free := uint64(0)
-	if d.Total > d.Used {
-		free = d.Total - d.Used
-	}
-	return fmt.Sprintf("%-6s %s  %s used, %s free", label, bar, used, humanBytesShort(free))
+	return fmt.Sprintf("%-6s %s  %s used, %s free", label, bar, used, humanBytesShort(d.Available))
+}
+
+// formatDiskFreeLine is formatDiskLine for a narrow card: the bar already
+// shows how full the disk is, so the free space is what must stay readable.
+func formatDiskFreeLine(label string, d DiskStatus) string {
+	return fmt.Sprintf("%-6s %s  %s free", label, progressBar(d.UsedPercent), humanBytesShort(d.Available))
 }
 
 func formatDiskMetaLine(d DiskStatus) string {
@@ -771,7 +782,7 @@ func buildCards(m MetricsSnapshot, width int, cpuCores int, batteryProbed bool) 
 	cards := []cardData{
 		renderCPUCard(m.CPU, m.Thermal, cpuCores),
 		renderMemoryCard(m.Memory, width),
-		renderDiskCard(m.Disks, m.DiskIO, m.TrashSize, m.TrashApprox),
+		renderDiskCard(m.Disks, m.DiskIO, m.TrashSize, m.TrashApprox, width),
 	}
 	// A desktop or VM has no battery: hide the Power card instead of printing
 	// "No battery". Until a full collection has run, an empty list only means
@@ -803,6 +814,11 @@ func miniBar(percent float64) string {
 func renderNetworkCard(netStats []NetworkStatus, history NetworkHistory, proxy ProxyStatus, cardWidth int) cardData {
 	var lines []string
 	totalRx, totalTx := networkTotals(netStats)
+	// The newest history point is the total over every interface; netStats is
+	// capped at three rows.
+	if n := len(history.RxHistory); n > 0 && n == len(history.TxHistory) {
+		totalRx, totalTx = history.RxHistory[n-1], history.TxHistory[n-1]
+	}
 	var primaryIP string
 
 	// The routed physical interface owns the IP line, so Ethernet and USB

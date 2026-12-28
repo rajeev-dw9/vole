@@ -100,3 +100,9 @@ mole_guidelines.md
 # Built Go helpers (make build)
 /bin/*-go
 /release/
+
+# Python bytecode of the desktop app
+__pycache__/
+*.pyc
+# Go helper built for the Trash
+bin/trash-go

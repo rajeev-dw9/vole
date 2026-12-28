@@ -6,18 +6,23 @@
 # web app launcher. Rows are tab separated:
 #   kind  id  name  size_kb  desktop_ids(comma)  exec  scope
 # kind is pacman | aur | flatpak | webapp | tui | appimage | orphan; scope is
-# the Flatpak installation (user, system, or a custom installation's name). An orphan is a Flatpak sandbox home whose app is no
-# longer installed in any installation (flatsweep's test, minus its rmtree).
+# the Flatpak installation (user, system, or a custom installation's name),
+# with "//<branch>" when that installation has several branches of the app, and
+# "classic" for a snap without confinement. An orphan is a Flatpak sandbox home
+# whose app is no longer installed in any installation (flatsweep's test, minus
+# its rmtree).
 
 set -euo pipefail
 
-# Field from the [Desktop Entry] group of one .desktop file.
+# Field from the [Desktop Entry] group of one .desktop file. Empty, never a
+# failure, when the file cannot be read: one such launcher must not end the
+# scan of all the others.
 mole_desktop_field() {
     local file="$1" key="$2"
     awk -v key="$key" '
         /^\[/ { in_entry = ($0 == "[Desktop Entry]"); next }
         in_entry && index($0, key "=") == 1 { print substr($0, length(key) + 2); exit }
-    ' "$file" 2> /dev/null
+    ' "$file" 2> /dev/null || true
 }
 
 # Words of an Exec= value, one per line, with the Desktop Entry quoting
@@ -102,9 +107,10 @@ _mole_load_wmclasses() {
     _MOLE_WMCLASS_LOADED=true
     local -a files=()
     local f cls lc
+    # Readable ones only: mawk stops at the first file it cannot open.
     for f in /usr/share/applications/*.desktop "$MOLE_DATA_HOME/applications"/*.desktop \
         /var/lib/flatpak/exports/share/applications/*.desktop "$MOLE_DATA_HOME/flatpak/exports/share/applications"/*.desktop; do
-        [[ -f "$f" ]] && files+=("$f")
+        [[ -f "$f" && -r "$f" ]] && files+=("$f")
     done
     [[ ${#files[@]} -gt 0 ]] || return 0
     while IFS= read -r cls; do
@@ -159,6 +165,8 @@ mole_package_protected() {
         apt | apt-* | dpkg | dpkg-* | snapd | snapd-* | gdm3 | ubuntu-* | gnome-shell-* | gnome-session-* | \
             gnome-control-center | policykit-1 | xwayland | software-properties-* | update-manager* | \
             update-notifier* | unattended-upgrades | packagekit | packagekit-* | firmware-updater) return 0 ;;
+        # Vole cannot remove the package it runs from; `vole remove` says how.
+        vole) return 0 ;;
     esac
     return 1
 }
@@ -168,7 +176,10 @@ _inventory_pacman() {
     # The package that provides the user's login shell, whatever it is.
     local login_shell
     login_shell=$(getent passwd "$(id -un)" 2> /dev/null | cut -d: -f7) || login_shell=""
-    [[ "$login_shell" == /* ]] && _MOLE_LOGIN_SHELL_PKG=$(mole_c pacman -Qoq -- "$login_shell" 2> /dev/null | head -1)
+    if [[ "$login_shell" == /* ]]; then
+        # No package owns a shell from Homebrew, Nix or /usr/local.
+        _MOLE_LOGIN_SHELL_PKG=$(mole_c pacman -Qoq -- "$login_shell" 2> /dev/null | head -1) || _MOLE_LOGIN_SHELL_PKG=""
+    fi
     local -a desktops=()
     local f
     for f in "$MOLE_SYS_APPS_DIR"/*.desktop; do
@@ -197,7 +208,7 @@ _inventory_pacman() {
         cls=$(mole_desktop_wmclass_id "$path")
         [[ -n "$cls" ]] && pkg_desktops[$pkg]+=",$cls"
         if [[ -z "${pkg_name[$pkg]:-}" || "$id" == "$pkg" ]]; then
-            pkg_name[$pkg]="$(mole_desktop_field "$path" Name)"
+            pkg_name[$pkg]="$(_inventory_clean_field "$(mole_desktop_field "$path" Name)")"
             pkg_exec[$pkg]="$(mole_desktop_exec "$path")"
         fi
     done < <(mole_c pacman -Qo "${desktops[@]}" 2> /dev/null)
@@ -277,7 +288,7 @@ _inventory_apt() {
         # The launcher named like the package gives the name, then Debian's
         # debian-<pkg> (debian-xterm over debian-uxterm), then the first one.
         if [[ -z "${pkg_name[$pkg]:-}" || "$id" == "$pkg" || ("$id" == "debian-$pkg" && "${pkg_best[$pkg]:-}" != "$pkg") ]]; then
-            pkg_name[$pkg]="$(mole_desktop_field "$path" Name)"
+            pkg_name[$pkg]="$(_inventory_clean_field "$(mole_desktop_field "$path" Name)")"
             pkg_exec[$pkg]="$(mole_desktop_exec "$path")"
             pkg_best[$pkg]="$id"
         fi
@@ -305,15 +316,17 @@ _inventory_apt() {
 MOLE_SNAP_DESKTOP_DIR=/var/lib/snapd/desktop/applications
 MOLE_SNAP_SNAPS_DIR=/var/lib/snapd/snaps
 _inventory_snap() {
-    command -v snap > /dev/null 2>&1 || return 0
+    mole_snapd_present || return 0
     [[ -d "$MOLE_SNAP_DESKTOP_DIR" ]] || return 0
     local out line name rev notes
     out=$(mole_c timeout 20 snap list 2> /dev/null) || return 0
-    declare -A cur=()
+    declare -A cur=() confined=()
     while IFS= read -r line; do
         read -r name _ rev _ _ notes <<< "$line"
         [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ && "$rev" =~ ^x?[0-9]+$ ]] || continue
         cur[$name]="$rev"
+        confined[$name]=system
+        [[ ",$notes," == *,classic,* ]] && confined[$name]=classic
     done <<< "$out"
     declare -A snap_ids=() label=() exe=()
     local f base snap
@@ -325,15 +338,32 @@ _inventory_snap() {
         [[ "$base" == *_* && -n "${cur[$snap]:-}" ]] || continue
         mole_package_protected "$snap" && continue
         snap_ids[$snap]="${snap_ids[$snap]:+${snap_ids[$snap]},}$base"
-        [[ -n "${label[$snap]:-}" ]] || label[$snap]="$(mole_desktop_field "$f" Name)"
+        [[ -n "${label[$snap]:-}" ]] || label[$snap]="$(_inventory_clean_field "$(mole_desktop_field "$f" Name)")"
         [[ -n "${exe[$snap]:-}" ]] || exe[$snap]="$snap"
     done
     local kb bytes
     for snap in "${!snap_ids[@]}"; do
         bytes=$(stat -c %s -- "$MOLE_SNAP_SNAPS_DIR/${snap}_${cur[$snap]}.snap" 2> /dev/null) || bytes=0
         kb=$((bytes / 1024))
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' snap "$snap" "${label[$snap]:-$snap}" "$kb" "${snap_ids[$snap]}" "${exe[$snap]}" system
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' snap "$snap" "${label[$snap]:-$snap}" "$kb" "${snap_ids[$snap]}" "${exe[$snap]}" "${confined[$snap]}"
     done
+}
+
+# mole_classic_snap_paths <snap> <its launcher IDs, comma separated>
+# A classic snap is not confined: it keeps its files where the same app from a
+# package does. The folders in the home it can be using, by its name, the names
+# of its apps and the window class its launchers declare.
+mole_classic_snap_paths() {
+    local ids="" base class path
+    local -a bases=()
+    IFS=',' read -ra bases <<< "$2"
+    for base in "${bases[@]}"; do
+        class=$(mole_desktop_field "$MOLE_SNAP_DESKTOP_DIR/$base.desktop" StartupWMClass)
+        [[ "$class" != *,* ]] || class=""
+        ids+=",${base#*_}${class:+,$class}"
+    done
+    mole_app_leftovers classic "$1" "${ids#,}" | while IFS=$'\t' read -r class path; do printf '%s\n' "$path"; done
+    return 0
 }
 
 # The files a native package installed, one path per line, folders ending in
@@ -417,10 +447,19 @@ mole_flatpak_installation_flag() {
 
 _inventory_flatpak() {
     command -v flatpak > /dev/null 2>&1 || return 0
-    local id name scope dir kb flag
-    while IFS=$'\t' read -r id name scope; do
+    local line id name scope branch dir kb flag
+    local -a rows=()
+    local -A branches=()
+    mapfile -t rows < <(mole_c flatpak list --app --columns=application,name,installation,branch 2> /dev/null)
+    for line in ${rows[@]+"${rows[@]}"}; do
+        IFS=$'\t' read -r id name scope branch <<< "$line"
+        branches["$scope $id"]=$((${branches["$scope $id"]:-0} + 1))
+    done
+    for line in ${rows[@]+"${rows[@]}"}; do
+        IFS=$'\t' read -r id name scope branch <<< "$line"
         [[ -n "$id" ]] || continue
         mole_valid_flatpak_installation "$scope" || continue
+        name=$(_inventory_clean_field "$name")
         case "$scope" in
             user) dir="$MOLE_DATA_HOME/flatpak/app/$id" ;;
             system) dir="/var/lib/flatpak/app/$id" ;;
@@ -429,10 +468,19 @@ _inventory_flatpak() {
                 dir=$(mole_c flatpak "$flag" info --show-location -- "$id" 2> /dev/null) || dir=""
                 ;;
         esac
+        # flatpak removes nothing when an ID means two branches, so each one
+        # is an app of its own, named by its branch.
+        if ((${branches["$scope $id"]} > 1)) && mole_valid_flatpak_installation "$branch"; then
+            name="${name:-$id} ($branch)"
+            if [[ "$scope" == user || "$scope" == system ]]; then
+                for dir in "$dir"/*/"$branch"; do [[ -d "$dir" ]] && break; done
+            fi
+            scope+="//$branch"
+        fi
         kb=0
         [[ "$dir" == /* ]] && kb=$(mole_path_kb "$dir")
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' flatpak "$id" "${name:-$id}" "$kb" "$id" "$id" "$scope"
-    done < <(mole_c flatpak list --app --columns=application,name,installation 2> /dev/null)
+    done
 }
 
 # Omarchy web apps: a launcher whose Exec runs omarchy-launch-webapp or a
@@ -452,11 +500,14 @@ mole_desktop_is_tui() {
     [[ "$exec" =~ (\$TERMINAL|xdg-terminal-exec).*\ -e\  ]]
 }
 
+# A launcher's name as one column of a row: a tab becomes a space, and every
+# other control character goes (C0, DEL, and C1 as UTF-8 writes it), so no
+# name can shift the columns or send escape codes to the terminal.
 _inventory_clean_field() {
-    local s="$1"
+    local s="$1" LC_ALL=C
     s="${s//$'\t'/ }"
-    s="${s//$'\r'/}"
-    s="${s//$'\n'/}"
+    s="${s//[[:cntrl:]]/}"
+    s="${s//$'\xc2'[$'\x80'-$'\x9f']/}"
     printf '%s' "$s"
 }
 
@@ -473,7 +524,7 @@ _inventory_webapps() {
             continue
         fi
         id="$(basename -- "$f" .desktop)"
-        [[ "$id" == *$'\t'* || "$id" == *$'\n'* ]] && continue
+        [[ "$id" == *[[:cntrl:]]* ]] && continue
         name=$(_inventory_clean_field "$(mole_desktop_field "$f" Name)")
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$id" "${name:-$id}" 4 "$id" "" user
     done
@@ -488,12 +539,12 @@ _inventory_appimages() {
         [[ -f "$f" && ! -L "$f" ]] || continue
         target=$(mole_desktop_exec_path "$f")
         [[ "$target" == "$HOME/"* ]] || continue
-        [[ "$target" == *$'\t'* || "$target" == *$'\n'* ]] && continue
+        [[ "$target" == *[[:cntrl:]]* ]] && continue
         mole_ascii_lowercase ids "$target"
         [[ "$ids" == *.appimage ]] || continue
         [[ -f "$target" && ! -L "$target" && -O "$target" ]] || continue
         id="$(basename -- "$f" .desktop)"
-        [[ "$id" == *$'\t'* || "$id" == *$'\n'* ]] && continue
+        [[ "$id" == *[[:cntrl:]]* ]] && continue
         ids="$id"
         cls=$(mole_desktop_wmclass_id "$f")
         [[ -n "$cls" ]] && ids+=",$cls"
@@ -503,18 +554,95 @@ _inventory_appimages() {
     done
 }
 
-# Files an AppImage launcher owns: the launcher, the AppImage and its icon.
+# The launchers in the user's folder that start each program, by the file the
+# program resolves to: resolved path -> launcher IDs, one per line.
+declare -A _MOLE_EXEC_USERS=()
+_MOLE_EXEC_LOADED=false
+
+# Forget what the launchers said: a removal, or the user, changed them since.
+mole_forget_launchers() {
+    _MOLE_WMCLASS_COUNT=() _MOLE_ICON_COUNT=() _MOLE_EXEC_USERS=()
+    _MOLE_WMCLASS_LOADED=false
+    _MOLE_ICON_LOADED=false
+    _MOLE_EXEC_LOADED=false
+}
+
+_mole_load_exec_users() {
+    [[ "$_MOLE_EXEC_LOADED" == true ]] && return 0
+    _MOLE_EXEC_LOADED=true
+    local f prog
+    for f in "$MOLE_DATA_HOME/applications"/*.desktop; do
+        [[ -f "$f" ]] || continue
+        prog=$(mole_desktop_exec_path "$f")
+        [[ "$prog" == /* ]] || continue
+        prog=$(readlink -e -- "$prog" 2> /dev/null) || continue
+        _MOLE_EXEC_USERS[$prog]+="$(basename -- "$f" .desktop)"$'\n'
+    done
+}
+
+# mole_appimage_user <id> <AppImage> [IDs of launchers that go too...]
+# Prints the name of a launcher that stays and still needs the AppImage;
+# fails when there is none. A launcher that only names the file somewhere
+# (firejail --appimage, sh -c) needs it as well.
+mole_appimage_user() {
+    local id="$1" target="$2" dir="$MOLE_DATA_HOME/applications" real u name
+    shift 2
+    local -A going=(["$id"]=1)
+    for u in "$@"; do going[$u]=1; done
+    _mole_load_exec_users
+    real=$(readlink -e -- "$target" 2> /dev/null) || real="$target"
+    while IFS= read -r u; do
+        u="${u##*/}"
+        u="${u%.desktop}"
+        [[ -n "$u" && -z "${going[$u]:-}" && -e "$dir/$u.desktop" ]] || continue
+        name=$(_inventory_clean_field "$(mole_desktop_field "$dir/$u.desktop" Name)")
+        printf '%s' "${name:-$u}"
+        return 0
+    done < <(
+        printf '%s' "${_MOLE_EXEC_USERS[$real]:-}"
+        grep -lF -- "$target" "$dir"/*.desktop 2> /dev/null || true
+    )
+    return 1
+}
+
+# mole_appimage_icon_free <icon file> <IDs of launchers that go...>
+# 0 when no launcher that stays shows the icon, by its path or by its name.
+mole_appimage_icon_free() {
+    local file="$1" name="${1##*/}" form n g
+    shift
+    _mole_load_icons
+    for form in "$file" "${name%.*}"; do
+        n="${_MOLE_ICON_COUNT[$form]:-0}"
+        for g in "$@"; do
+            [[ "$(mole_desktop_field "$MOLE_DATA_HOME/applications/$g.desktop" Icon)" == "$form" ]] && n=$((n - 1))
+        done
+        ((n > 0)) && return 1
+    done
+    return 0
+}
+
+# mole_appimage_files <id> <AppImage> [IDs of launchers that go too...]
+# Files an AppImage launcher owns: the launcher (always first), then the
+# AppImage and its icon unless a launcher that stays uses them too.
 mole_appimage_files() {
     local id="$1" target="$2" desktop="$MOLE_DATA_HOME/applications/$1.desktop" icon f
-    printf '%s\n' "$desktop" "$target"
+    shift 2
+    printf '%s\n' "$desktop"
+    mole_appimage_user "$id" "$target" "$@" > /dev/null || printf '%s\n' "$target"
+    local -A seen=(["$id"]=1)
+    local -a leaving=("$id")
+    for f in "$@"; do
+        [[ -n "${seen[$f]:-}" ]] || leaving+=("$f")
+        seen[$f]=1
+    done
     icon=$(mole_desktop_field "$desktop" Icon)
     # Only an icon file in the user's icon folders belongs to the app; a path
     # anywhere else may be a photo or another launcher's icon.
     if [[ "$icon" == "$MOLE_DATA_HOME/icons/"* && "$icon" != *"/../"* ]]; then
-        [[ -f "$icon" && ! -L "$icon" ]] && printf '%s\n' "$icon"
+        [[ -f "$icon" && ! -L "$icon" ]] && mole_appimage_icon_free "$icon" "${leaving[@]}" && printf '%s\n' "$icon"
     elif [[ "$icon" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
         for f in "$MOLE_DATA_HOME/icons/hicolor"/*/apps/"$icon".{png,svg,jpg,jpeg,webp,gif,ico,xpm}; do
-            [[ -f "$f" ]] && printf '%s\n' "$f"
+            [[ -f "$f" ]] && mole_appimage_icon_free "$f" "${leaving[@]}" && printf '%s\n' "$f"
         done
     fi
     return 0
@@ -538,15 +666,20 @@ _inventory_flatpak_orphans() {
     done
 }
 
+# Each source runs in its own subshell and may fail alone: one that cannot
+# answer must not empty the list of the others.
 mole_list_apps() {
+    # Read here, not in the subshells below, where each launcher would load
+    # every other launcher again.
+    _mole_load_wmclasses || true
     {
-        _inventory_pacman
-        _inventory_apt
-        _inventory_snap
-        _inventory_flatpak
-        _inventory_webapps
-        _inventory_appimages
-        _inventory_flatpak_orphans
+        (_inventory_pacman) || true
+        (_inventory_apt) || true
+        (_inventory_snap) || true
+        (_inventory_flatpak) || true
+        (_inventory_webapps) || true
+        (_inventory_appimages) || true
+        (_inventory_flatpak_orphans) || true
     } | LC_ALL=C sort -t $'\t' -f -k3,3
 }
 
@@ -559,9 +692,10 @@ _mole_load_icons() {
     _MOLE_ICON_LOADED=true
     local -a files=()
     local f icon
+    # Readable ones only, as in _mole_load_wmclasses.
     for f in /usr/share/applications/*.desktop "$MOLE_DATA_HOME/applications"/*.desktop \
         /var/lib/flatpak/exports/share/applications/*.desktop "$MOLE_DATA_HOME/flatpak/exports/share/applications"/*.desktop; do
-        [[ -f "$f" ]] && files+=("$f")
+        [[ -f "$f" && -r "$f" ]] && files+=("$f")
     done
     [[ ${#files[@]} -gt 0 ]] || return 0
     while IFS= read -r icon; do
@@ -578,44 +712,57 @@ _mole_load_icons() {
 # omarchy-tui-install may keep: they copy a local file with its own extension.
 readonly MOLE_ICON_EXTS="png svg jpg jpeg webp gif ico xpm"
 
+# mole_webapp_files <id> [IDs of launchers that go too...]
 # Files that belong to an Omarchy web app or terminal app launcher (always
 # removed with it): the launcher and its icon under the names Omarchy writes
-# (the lowercased name, the name itself, or what Icon= says when no other
-# launcher uses that icon), in any image format, plus the old icon folder.
+# (the lowercased name, the name itself, or what Icon= says), in any image
+# format, plus the old icon folder. An icon a launcher that stays shows is not
+# among them.
 mole_webapp_files() {
     local id="$1" desktop="$MOLE_DATA_HOME/applications/$1.desktop"
     local icon_dir="$MOLE_DATA_HOME/icons/hicolor/256x256/apps" old_dir="$MOLE_DATA_HOME/applications/icons"
     local safe icon name ext f
+    shift
+    local -a leaving=("$id")
+    for f in "$@"; do [[ "$f" == "$id" ]] || leaving+=("$f"); done
     printf '%s\n' "$desktop"
     safe=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]' | sed 's/[^[:alnum:]]\{1,\}/-/g; s/^-//; s/-$//')
     local -a names=("$safe")
     [[ "$id" != "$safe" ]] && names+=("$id")
     icon=$(mole_desktop_field "$desktop" Icon)
     if [[ -n "$icon" && "$icon" != */* && "$icon" != "$safe" && "$icon" != "$id" ]]; then
-        _mole_load_icons
-        [[ "${_MOLE_ICON_COUNT[$icon]:-0}" -eq 1 ]] && names+=("$icon")
+        names+=("$icon")
     fi
+    _mole_load_icons
     local -A seen=()
     for name in "${names[@]}"; do
         for ext in $MOLE_ICON_EXTS; do
             for f in "$icon_dir/$name.$ext" "$old_dir/$name.$ext"; do
                 [[ -f "$f" && ! -L "$f" && -z "${seen[$f]:-}" ]] || continue
                 seen[$f]=1
-                printf '%s\n' "$f"
+                mole_appimage_icon_free "$f" "${leaving[@]}" && printf '%s\n' "$f"
             done
         done
     done
     return 0
 }
 
+# mole_app_alias_paths <id> [kind]
 # Folders in $HOME a known app keeps under a name that is not its ID. Only
-# what the app itself documents: the Code - OSS build Arch ships as `code`
-# keeps ~/.vscode-oss, Microsoft's build ~/.vscode.
+# what the app itself documents. The kind tells apart what one name means:
+# `code` is Arch's Code - OSS build (~/.vscode-oss), but everywhere else
+# Microsoft's (~/.vscode).
 mole_app_alias_paths() {
     case "$1" in
-        code) printf '%s\n' "$HOME/.vscode-oss" "$MOLE_CONFIG_HOME/Code - OSS" ;;
+        code)
+            case "${2:-pacman}" in
+                pacman | aur) printf '%s\n' "$HOME/.vscode-oss" "$MOLE_CONFIG_HOME/Code - OSS" ;;
+                *) printf '%s\n' "$HOME/.vscode" "$MOLE_CONFIG_HOME/Code" ;;
+            esac
+            ;;
+        code-insiders) printf '%s\n' "$HOME/.vscode-insiders" "$MOLE_CONFIG_HOME/Code - Insiders" ;;
         visual-studio-code-bin | visual-studio-code-insiders-bin) printf '%s\n' "$HOME/.vscode" ;;
-        vscodium | vscodium-bin) printf '%s\n' "$HOME/.vscode-oss" "$MOLE_CONFIG_HOME/VSCodium" ;;
+        vscodium | vscodium-bin | codium) printf '%s\n' "$HOME/.vscode-oss" "$MOLE_CONFIG_HOME/VSCodium" ;;
         cursor-bin | cursor) printf '%s\n' "$HOME/.cursor" "$MOLE_CONFIG_HOME/Cursor" ;;
         # Every Firefox build, add-on and language pack claims ~/.mozilla, so
         # it is offered only once none of them stays.
@@ -739,11 +886,32 @@ mole_pkgbase() {
     return 0
 }
 
+# mole_launcher_of_package <desktop file> <the package's file list>
+# 0 when the launcher starts a program the package installed. A launcher in
+# the home may only share its name with the package and start an AppImage, a
+# web app or another build.
+mole_launcher_of_package() {
+    local pkg_list="$2" prog line
+    prog=$(mole_desktop_exec_path "$1")
+    [[ -n "$prog" && -n "$pkg_list" ]] || return 1
+    if [[ "$prog" == /* ]]; then
+        grep -qxF -- "$prog" <<< "$pkg_list" && return 0
+        prog=$(readlink -f -- "$prog" 2> /dev/null) || return 1
+        grep -qxF -- "$prog" <<< "$pkg_list"
+        return
+    fi
+    while IFS= read -r line; do
+        [[ "$line" == */bin/"$prog" || "$line" == */games/"$prog" ]] && return 0
+    done <<< "$pkg_list"
+    return 1
+}
+
+# mole_app_leftovers <kind> <id> <desktop ids> [AppImage]
 # Leftovers by exact identifier, one per line: class<TAB>path
 #   cache  rebuilt by the app, checked by default
 #   data   settings and user data, unchecked by default
 mole_app_leftovers() {
-    local kind="$1" id="$2" desktop_ids="$3"
+    local kind="$1" id="$2" desktop_ids="$3" appimage="${4:-}"
     local -a ids=("$id")
     local d
     IFS=',' read -ra extra <<< "$desktop_ids"
@@ -773,11 +941,29 @@ mole_app_leftovers() {
         emit data "$MOLE_DATA_HOME/flatpak/overrides/$id"
         return 0
     fi
+    local f prog pkg_files="" pkg_read=false
     for d in "${ids[@]}"; do
         [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || continue
         mole_shared_leftover_name "$d" && continue
         emit cache "$MOLE_CACHE_HOME/$d"
-        emit cache "$MOLE_CONFIG_HOME/autostart/$d.desktop"
+        # An autostart entry or launcher only shares its name with the app
+        # until its Exec says it starts this one. What cannot be told (sh -c, a
+        # wrapper script, a file list that cannot be read) is not offered: it
+        # may start another install of the same name.
+        if [[ "$kind" == appimage ]]; then
+            f="$MOLE_CONFIG_HOME/autostart/$d.desktop"
+            prog=$(mole_desktop_exec_path "$f")
+            [[ "$prog" == /* && "$prog" -ef "$appimage" ]] && emit cache "$f"
+        else
+            for f in "$MOLE_CONFIG_HOME/autostart/$d.desktop" "$MOLE_DATA_HOME/applications/$d.desktop"; do
+                [[ -f "$f" ]] || continue
+                if [[ "$pkg_read" == false ]]; then
+                    pkg_files=$(mole_pkg_files "$kind" "$id") || pkg_files=""
+                    pkg_read=true
+                fi
+                mole_launcher_of_package "$f" "$pkg_files" && emit cache "$f"
+            done
+        fi
         emit data "$MOLE_CONFIG_HOME/$d"
         emit data "$MOLE_DATA_HOME/$d"
         emit data "$MOLE_STATE_HOME/$d"
@@ -785,7 +971,6 @@ mole_app_leftovers() {
         emit data "$MOLE_CONFIG_HOME/systemd/user/$d.service"
         emit data "$MOLE_CONFIG_HOME/systemd/user/$d.timer"
         emit data "$MOLE_CONFIG_HOME/systemd/user/$d.socket"
-        [[ "$kind" == appimage ]] || emit cache "$MOLE_DATA_HOME/applications/$d.desktop"
     done
     # xdg-ninja rows first, so their class wins over the alias table's data.
     local class
@@ -794,7 +979,7 @@ mole_app_leftovers() {
     done < <(mole_app_xdg_ninja_paths "$id")
     while IFS= read -r d; do
         [[ -n "$d" ]] && emit data "$d"
-    done < <(mole_app_alias_paths "$id")
+    done < <(mole_app_alias_paths "$id" "$kind")
     if [[ "$kind" == aur ]]; then
         local base
         base=$(mole_pkgbase "$id")

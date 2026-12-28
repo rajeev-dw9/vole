@@ -11,8 +11,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const tooSmallMessage = "Terminal too small. Enlarge the window to view status."
-
 // linuxRichSnapshot fills the cards only Linux has (memory pressure, zram,
 // btrfs allocation) on top of a 20-core CPU, so the minimum layout is the
 // tallest one the dashboard can draw.
@@ -30,7 +28,7 @@ func linuxRichSnapshot() MetricsSnapshot {
 			Zram:     &ZramStatus{Devices: 1, Original: 2 << 30, Compressed: 1 << 29, MemUsed: 1 << 29, Ratio: 4},
 		},
 		Disks: []DiskStatus{{
-			Mount: "/", Device: "/dev/nvme0n1p2", Total: 100 << 30, Used: 50 << 30, Fstype: "btrfs",
+			Mount: "/", Device: "/dev/nvme0n1p2", Total: 100 << 30, Used: 50 << 30, Available: 50 << 30, Fstype: "btrfs",
 			Btrfs: &BtrfsAlloc{DataTotal: 60 << 30, DataUsed: 40 << 30, MetadataTotal: 2 << 30, MetadataUsed: 1 << 30, Unallocated: 30 << 30, UnallocatedOK: true},
 		}},
 		Network:   []NetworkStatus{{Name: "eth0", RxRateMBs: 1, TxRateMBs: 0.5}},
@@ -50,7 +48,7 @@ func TestStatusViewFitsShortViewport(t *testing.T) {
 				plain := stripANSI(view)
 				got := lipgloss.Height(view)
 				t.Logf("frame=%d terminal=%d", got, height)
-				if !strings.Contains(plain, "Network") && !strings.Contains(plain, "Terminal too small") {
+				if !strings.Contains(plain, "◉ CPU") && !strings.Contains(plain, "Terminal too small") {
 					t.Fatal("neither dashboard nor resize guidance visible")
 				}
 				for line := range strings.SplitSeq(view, "\n") {
@@ -75,27 +73,44 @@ func TestStatusViewFitsShortViewport(t *testing.T) {
 	}
 }
 
-// The guidance appears exactly when even the smallest CPU layout does not fit,
-// so the smallest usable height is the frame height at the smallest core
-// count. The Linux cards (pressure, zram, btrfs) are part of that frame.
-func TestStatusTooSmallThresholdFollowsTheLinuxLayout(t *testing.T) {
-	for _, width := range []int{120, 80} {
-		base := model{width: width, height: 500, schedule: collectionSchedule{hasSnapshot: true}, metrics: linuxRichSnapshot(), cpuCores: cpuCoresCycle[0], fullCollected: true}
-		// A terminal this tall only pads, so trimming the padding leaves the frame.
-		min := lipgloss.Height(strings.TrimRight(base.View().Content, "\n"))
-		t.Logf("width=%d smallest dashboard frame=%d rows", width, min)
+// The guidance appears exactly when CPU, Memory and Disk do not fit, and names
+// the height they need. The Linux rows (pressure, zram, btrfs) are part of it.
+func TestStatusTooSmallMessageNamesTheSmallestUsableHeight(t *testing.T) {
+	for _, width := range []int{120, 80, 60} {
+		m := model{width: width, schedule: collectionSchedule{hasSnapshot: true}, metrics: linuxRichSnapshot(), fullCollected: true}
+		smallest := 0
+		for height := 40; height > 1; height-- {
+			m.height = height
+			if v := stripANSI(m.View().Content); strings.Contains(v, "Terminal too small") {
+				smallest = height + 1
+				break
+			} else if !strings.Contains(v, "CPU") || !strings.Contains(v, "Memory") || !strings.Contains(v, "Disk") {
+				t.Fatalf("%dx%d: a primary card is missing:\n%s", width, height, v)
+			}
+		}
+		want := fmt.Sprintf("needs %dx%d, this window is %dx%d.", width, smallest, width, smallest-1)
+		if v := stripANSI(m.View().Content); !strings.Contains(strings.Join(strings.Fields(v), " "), want) {
+			t.Fatalf("message %q does not say %q", v, want)
+		}
+	}
+}
 
-		fits := base
-		fits.height = min
-		if v := stripANSI(fits.View().Content); strings.Contains(v, "Terminal too small") || !strings.Contains(v, "Network") {
-			t.Fatalf("width=%d height=%d: dashboard should fit", width, min)
+// 80x24 is the usual size of a new terminal window: every card must show.
+func TestStatusDashboardFitsAStandardTerminal(t *testing.T) {
+	m := model{width: 80, height: 24, schedule: collectionSchedule{hasSnapshot: true}, metrics: linuxRichSnapshot(), fullCollected: true}
+	view := stripANSI(m.View().Content)
+	for _, title := range []string{"CPU", "Memory", "Disk", "Power", "Processes", "Network"} {
+		if !strings.Contains(view, title) {
+			t.Errorf("no %s card at 80x24:\n%s", title, view)
 		}
-		short := base
-		short.height = min - 1
-		v := stripANSI(short.View().Content)
-		if !strings.Contains(v, tooSmallMessage) || strings.Contains(v, "Network") {
-			t.Fatalf("width=%d height=%d: want only the guidance, got %q", width, min-1, v)
-		}
+	}
+	if !strings.Contains(view, "50G free") {
+		t.Errorf("the free space is cut off at 80x24:\n%s", view)
+	}
+	// With room for the animal it stays.
+	m.width, m.height = 120, 60
+	if view := stripANSI(m.View().Content); !strings.Contains(view, "=-=") {
+		t.Errorf("the animal is gone from a tall window:\n%s", view)
 	}
 }
 
@@ -142,7 +157,7 @@ func (m heightTestRuntime) View() tea.View {
 }
 
 func TestStatusRendererShowsHeightFallback(t *testing.T) {
-	for _, height := range []int{10, 60} {
+	for _, height := range []int{6, 60} {
 		t.Run(fmt.Sprint(height), func(t *testing.T) {
 			cpu := CPUStatus{Usage: 25, LogicalCPU: 20}
 			for range 20 {
@@ -159,7 +174,7 @@ func TestStatusRendererShowsHeightFallback(t *testing.T) {
 			if hasCPU != (height == 60) {
 				t.Fatalf("unexpected CPU visibility at height %d: %q", height, plain)
 			}
-			if strings.Contains(plain, "Terminal too small") != (height == 10) {
+			if strings.Contains(plain, "Terminal too small") != (height == 6) {
 				t.Fatalf("unexpected resize guidance at height %d: %q", height, plain)
 			}
 		})

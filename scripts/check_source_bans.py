@@ -19,7 +19,7 @@ mechanical enough that a pattern decides it:
   `[[ -n $VAR ]] || VAR=...`, and the removed tuning variables never come back. Not caught: `printenv`,
   `env`, indirect expansion (`${!name}`) or a test and its assignment on different lines.
 
-Scanned: the shell code that ships (`mole`, `mo`, `install.sh`, `bin/*.sh`, `lib/**/*.sh`) plus
+Scanned: the shell code that ships (`vole`, `bin/*.sh`, `lib/**/*.sh`) plus
 `scripts/*.sh`. Tests are not scanned: they reassign the globals and fake the tools on purpose.
 Shell comments are stripped first, so a comment that names a banned form does not trip the gate, and
 backslash-continued lines are joined into one command before matching (reported at the first line).
@@ -127,7 +127,7 @@ def problems(files: dict[str, str]) -> list[str]:
 
 
 def load() -> dict[str, str]:
-    paths = [ROOT / "mole", ROOT / "mo", ROOT / "install.sh"]
+    paths = [ROOT / "vole", ROOT / "install.sh"]
     paths += sorted((ROOT / "bin").glob("*.sh"))
     paths += sorted((ROOT / "lib").rglob("*.sh"))
     paths += sorted((ROOT / "scripts").glob("*.sh"))

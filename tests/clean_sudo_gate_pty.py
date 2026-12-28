@@ -48,7 +48,7 @@ def read_until(master, output, marker, timeout):
 
 
 def run_gate(keys, subshell=False):
-    with tempfile.TemporaryDirectory(prefix="mole-sudo-gate-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="vole-sudo-gate-") as tmp:
         home = Path(tmp) / "home"
         fakes = Path(tmp) / "bin"
         home.mkdir()

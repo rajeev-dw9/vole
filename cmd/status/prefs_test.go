@@ -16,6 +16,7 @@ import (
 // resolves inside it and the test never touches the user's real config.
 func TestSavePrefPreservesOtherKeys(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 
 	savePref("cat_hidden", "true")
 	savePref("cpu_cores", "8")
@@ -32,6 +33,7 @@ func TestSavePrefPreservesOtherKeys(t *testing.T) {
 // TestCatHiddenRoundTrip checks the typed accessors still behave like before.
 func TestCatHiddenRoundTrip(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 
 	if loadCatHidden() {
 		t.Fatal("cat_hidden should default to false when no file exists")
@@ -49,6 +51,7 @@ func TestCatHiddenRoundTrip(t *testing.T) {
 // TestLoadPrefsIgnoresBlanksAndComments keeps the file hand-editable.
 func TestLoadPrefsIgnoresBlanksAndComments(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 
 	// Seed a file with a comment, a blank line, and a malformed line.
 	savePref("cat_hidden", "true")
@@ -65,6 +68,7 @@ func TestLoadPrefsIgnoresBlanksAndComments(t *testing.T) {
 func TestSavePrefConcurrentProcessesPreserveEveryKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	const writers = 16
 	barrier := filepath.Join(home, "barrier")
 	readyDir := filepath.Join(home, "ready")
@@ -144,4 +148,23 @@ func TestSavePrefProcessHelper(t *testing.T) {
 		}
 	}
 	savePref(os.Getenv("MOLE_PREFS_TEST_KEY"), os.Getenv("MOLE_PREFS_TEST_VALUE"))
+}
+
+func TestPrefsFollowXDGConfigHomeAndReadTheOldPlaceOnce(t *testing.T) {
+	home, config := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", config)
+	addTree(t, home, map[string]string{".config/vole/status_prefs": "cpu_cores=8\n"})
+	if got := loadCPUCores(); got != 8 {
+		t.Fatalf("cpu_cores = %d, want 8 from the old place", got)
+	}
+
+	saveCatHidden(true)
+	data, err := os.ReadFile(filepath.Join(config, "vole", "status_prefs"))
+	if err != nil || string(data) != "cat_hidden=true\ncpu_cores=8\n" {
+		t.Fatalf("new file = %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "vole", "status_prefs.lock")); err == nil {
+		t.Fatal("a save still touched ~/.config")
+	}
 }

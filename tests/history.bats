@@ -2,7 +2,7 @@
 
 load helpers
 
-log_file() { echo "$HOME/.local/state/mole/operations.log"; }
+log_file() { echo "$HOME/.local/state/vole/operations.log"; }
 
 @test "rows carry a run id and always end in one detail" {
     run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO"; source "$MOLE_TEST_REPO/lib/core/common.sh"
@@ -91,7 +91,7 @@ log_file() { echo "$HOME/.local/state/mole/operations.log"; }
 [2026-11-02 10:00:02] [optimize run=20261102-8-8-8] TASK_FAILED fontconfig (-)
 not a record
 LOG
-    run bash "$REPO/mole" history
+    run bash "$REPO/vole" history
     [ "$status" -eq 0 ]
     [[ "$output" == *"Recent sessions"* ]]
     first=$(grep -m1 -E '^  [a-z]+ +2026' <<< "$output")
@@ -102,7 +102,7 @@ LOG
     [[ "$output" != *"(x86) (-)"* ]]
     [[ "$output" == *"node_modules (120MB)"* ]]
 
-    run bash "$REPO/mole" history --json --limit 2
+    run bash "$REPO/vole" history --json --limit 2
     [ "$status" -eq 0 ]
     [[ "$output" == *'"limit": 2'* ]]
     [ "$(grep -c '"command":' <<< "$output")" -eq 4 ]
@@ -126,7 +126,7 @@ LOG
         '[2026-11-01 11:00:01] [uninstall run=20261101-2-2-2] TRASHED /home/u/.local/share/old (-)' \
         '[2026-11-01 12:00:00] [purge run=20261101-3-3-3] REMOVED /home/u/www/app/node_modules (10KB)' \
         > "$(log_file)"
-    run bash "$REPO/mole" history
+    run bash "$REPO/vole" history
     [ "$status" -eq 0 ]
     first=$(grep -m1 -E '^  [a-z]+ +2026' <<< "$output")
     [[ "$first" == *"purge"* ]]
@@ -141,30 +141,30 @@ LOG
     printf '%s\n' '[2026-11-01 10:00:00] [clean run=20261101-1-1-1] REMOVED /home/u/.cache/a (2KB)' > "$(log_file).1"
     printf '%s\n' '[2026-11-01 12:00:00] [purge run=20261101-3-3-3] REMOVED /home/u/www/app/node_modules (10KB)' > "$(log_file)"
     chmod 000 "$(log_file).1"
-    run bash "$REPO/mole" history
+    run bash "$REPO/vole" history
     [ "$status" -eq 1 ]
-    [[ "$output" == *"Cannot read ~/.local/state/mole/operations.log.1."* ]]
+    [[ "$output" == *"Cannot read ~/.local/state/vole/operations.log.1."* ]]
 }
 
 @test "history with no log, and bad arguments" {
-    run bash "$REPO/mole" history
+    run bash "$REPO/vole" history
     [ "$status" -eq 0 ]
     [[ "$output" == *"No operation history yet."* ]]
-    run bash "$REPO/mole" history --json
+    run bash "$REPO/vole" history --json
     [[ "$output" == *'"sessions": []'* ]]
     for bad in "--limit 0" "--limit 201" "--limit x" "--limit" "--bogus" "extra"; do
         # shellcheck disable=SC2086
-        run bash "$REPO/mole" history $bad
+        run bash "$REPO/vole" history $bad
         [ "$status" -eq 1 ]
     done
-    run bash "$REPO/mole" history --limit=200
+    run bash "$REPO/vole" history --limit=200
     [ "$status" -eq 0 ]
 }
 
 @test "a path with quotes and backslashes stays valid JSON" {
     mkdir -p "$(dirname "$(log_file)")"
     printf '%s\n' '[2026-11-02 10:00:00] [clean run=1-2-3] REMOVED /home/u/a "q" \x (-)' > "$(log_file)"
-    run bash "$REPO/mole" history --json
+    run bash "$REPO/vole" history --json
     [ "$status" -eq 0 ]
     [[ "$output" == *'"path": "/home/u/a \"q\" \\x"'* ]]
 }
@@ -173,21 +173,21 @@ LOG
     run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO"; source "$MOLE_TEST_REPO/lib/core/common.sh"
         log_operation clean REMOVED "$HOME/a"$'"'"'\t'"'"'"b"$'"'"'\e'"'"'"c"'
     grep -q 'REMOVED .*/a\\tb\\x1bc (-)$' "$(log_file)"
-    run bash "$REPO/mole" history --json
+    run bash "$REPO/vole" history --json
     [ "$status" -eq 0 ]
     if command -v python3 > /dev/null; then python3 -c 'import json,sys; json.load(sys.stdin)' <<< "$output"; fi
 }
 
 @test "--debug keeps a session log and says where it is" {
-    run bash "$REPO/mole" history --debug
+    run bash "$REPO/vole" history --debug
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Debug log: ~/.local/state/mole/mole_debug_session.log"* ]]
-    head -1 "$HOME/.local/state/mole/mole_debug_session.log" | grep -q '^# Mole debug session'
-    if grep -qw "$(id -un)" "$HOME/.local/state/mole/mole_debug_session.log"; then false; fi
+    [[ "$output" == *"Debug log: ~/.local/state/vole/vole_debug_session.log"* ]]
+    head -1 "$HOME/.local/state/vole/vole_debug_session.log" | grep -q '^# Vole debug session'
+    if grep -qw "$(id -un)" "$HOME/.local/state/vole/vole_debug_session.log"; then false; fi
 }
 
-@test "mo --version names the install source" {
-    run bash "$REPO/mole" --version
+@test "vole --version names the install source" {
+    run bash "$REPO/vole" --version
     [ "$status" -eq 0 ]
     [[ "$output" == *"Install: "* ]]
 }
@@ -199,7 +199,7 @@ LOG
         $'[2026-11-01 10:00:01] [clean run=1] SKIPPED /invalid/\xff\xc0\xaf\xed\xa0\x80\xf4\x90\x80\x80\xe2\x82 (detail\xff)' \
         > "$(log_file)"
     cp "$(log_file)" "$TEST_ROOT/original"
-    run env LC_ALL=C bash "$REPO/mole" history --json
+    run env LC_ALL=C bash "$REPO/vole" history --json
     [ "$status" -eq 0 ]
     printf '%s' "$output" | python3 -c '
 import json, sys
@@ -235,7 +235,7 @@ assert Path(sys.argv[1]).read_bytes() == Path(sys.argv[2]).read_bytes()
     '
     for stage in parse limit; do
         for format in --json --limit=20; do
-            if HISTORY_FAIL_STAGE="$stage" bash "$REPO/mole" history "$format" > "$TEST_ROOT/stdout" 2> "$TEST_ROOT/stderr"; then
+            if HISTORY_FAIL_STAGE="$stage" bash "$REPO/vole" history "$format" > "$TEST_ROOT/stdout" 2> "$TEST_ROOT/stderr"; then
                 printf 'history succeeded despite failing stage %s\n' "$stage" >&2
                 return 1
             fi
@@ -280,4 +280,118 @@ SH
         done
     '
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "a damaged row holding a tab is skipped and the good rows stay" {
+    mkdir -p "$(dirname "$(log_file)")"
+    printf '%s\n' \
+        $'[2026-11-01 10:00:00] [clean run=1\t2] REMOVED /home/u/.cache/bad (2KB)' \
+        '[2026-11-01 11:00:00] [clean run=3] REMOVED /home/u/.cache/good (2KB)' > "$(log_file)"
+    run bash "$REPO/vole" history --json
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"/.cache/good"* && "$output" != *"/.cache/bad"* && "$output" != *"invalid number"* ]]
+    python3 -c 'import json,sys; assert len(json.load(sys.stdin)["sessions"])==1' <<< "$output"
+}
+
+@test "log_operations writes one row per path with one shared detail" {
+    mole_run core 'log_operations clean REMOVED "pip (cache)" /a "" $'"'"'/b\nc'"'"' /d'
+    [ "$status" -eq 0 ]
+    [ "$(sed 's/^.*run=[^]]*\] //' "$(log_file)")" = 'REMOVED /a (pip [cache])'$'\n''REMOVED /b\nc (pip [cache])'$'\n''REMOVED /d (pip [cache])' ]
+    [ "$(stat -c %a "$(log_file)")" = 600 ]
+}
+
+@test "the debug session log is the user's alone, also when an older one was not" {
+    local log="$HOME/.local/state/vole/vole_debug_session.log"
+    (umask 002 && mkdir -p "${log%/*}" && echo old > "$log")
+    run bash -c 'umask 002; bash "$MOLE_TEST_REPO/vole" history --debug'
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %a "$log")" = 600 ]
+    if grep -q old "$log"; then false; fi
+    # A link in its place is not written through.
+    rm -f "$log"
+    echo keep > "$HOME/notes"
+    ln -s "$HOME/notes" "$log"
+    run bash "$REPO/vole" history --debug
+    [ "$status" -eq 0 ]
+    [ "$(cat "$HOME/notes")" = keep ]
+}
+
+@test "--version shows the number, the release name and the engine it is based on" {
+    run bash "$REPO/vole" --version
+    [ "$status" -eq 0 ]
+    grep -qx "Vole version $(cat "$REPO/VERSION") ($(cat "$REPO/CODENAME"))" <<< "$output"
+    grep -qx "Engine: based on Mole CLI 0.10.0 for Linux" <<< "$output"
+    [[ "$(cat "$REPO/VERSION")" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    [[ "$(cat "$REPO/CODENAME")" =~ ^[A-Za-z]+$ ]]
+    # A copy without the file, or with junk in it, shows no name.
+    mkdir "$TEST_ROOT/copy"
+    cp -r "$REPO/vole" "$REPO/VERSION" "$REPO/lib" "$TEST_ROOT/copy/"
+    run bash "$TEST_ROOT/copy/vole" --version
+    grep -qx "Vole version $(cat "$REPO/VERSION")" <<< "$output"
+    echo 'two words; and more' > "$TEST_ROOT/copy/CODENAME"
+    run bash "$TEST_ROOT/copy/vole" --version
+    grep -qx "Vole version $(cat "$REPO/VERSION")" <<< "$output"
+}
+
+@test "HOME: an extra slash is dropped, one that is no folder is an error and not a clean system" {
+    mkdir -p "$HOME/.cache/thumbnails/entry"
+    head -c 65536 /dev/zero > "$HOME/.cache/thumbnails/entry/blob"
+    local real="$HOME"
+    run env HOME="$real//" bash "$REPO/vole" clean --dry-run < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Thumbnails"*"dry"* ]]
+    local bad
+    for bad in "" relative "$real/nowhere"; do
+        run env HOME="$bad" bash "$REPO/vole" clean --dry-run < /dev/null
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"HOME is not set to a folder"* && "$output" != *"already clean"* ]]
+    done
+    run env -u HOME bash "$REPO/vole" clean --dry-run < /dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"HOME is not set to a folder"* ]]
+}
+
+@test "tools that are not GNU's are named instead of reading as a clean system" {
+    real="$(command -v readlink)"
+    fake_command readlink '[[ "$1" == -e ]] && { echo "usage: readlink" >&2; exit 1; }; exec '"$real"' "$@"'
+    run bash "$REPO/vole" clean --dry-run < /dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"needs GNU coreutils"* ]]
+}
+
+@test "optional config: a byte order mark is dropped, a UTF-16 or binary file is a read error" {
+    printf '\xef\xbb\xbfThumbnails\nTrash\n' > "$TEST_ROOT/bom"
+    mole_run core 'mole_read_optional_config "'"$TEST_ROOT"'/bom"'
+    [ "$status" -eq 0 ]
+    [ "$output" = "Thumbnails"$'\n'"Trash" ]
+    printf 'T\0r\0a\0s\0h\0\n\0' > "$TEST_ROOT/utf16"
+    mole_run core 'mole_read_optional_config "'"$TEST_ROOT"'/utf16"'
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+}
+
+@test "a plain kill of vole reaches the command it runs" {
+    mkdir -p "$TEST_ROOT/copy/bin"
+    cp -r "$REPO/vole" "$REPO/VERSION" "$REPO/lib" "$TEST_ROOT/copy/"
+    printf '#!/bin/bash\ntrap "echo stopped > \\"$HOME/log\\"; exit 143" TERM\necho $$ > "$HOME/pid"\nfor i in {1..100}; do sleep 0.1; done\necho finished > "$HOME/log"\n' > "$TEST_ROOT/copy/bin/history.sh"
+    chmod +x "$TEST_ROOT/copy/bin/history.sh"
+    local debug
+    for debug in "" --debug; do
+        rm -f "$HOME/log" "$HOME/pid"
+        # shellcheck disable=SC2086 # Empty means no argument.
+        bash "$TEST_ROOT/copy/vole" history $debug > /dev/null 2>&1 &
+        OWNER_PID=$!
+        for _ in {1..50}; do [[ -s "$HOME/pid" ]] && break; sleep 0.1; done
+        kill "$OWNER_PID"
+        wait "$OWNER_PID" || true
+        [ "$(cat "$HOME/log")" = stopped ]
+    done
+}
+
+@test "an emptied Trash counts its files, not the notes beside them" {
+    mole_run core 'log_operation clean REMOVED "$HOME/.local/share/Trash/files/a" Trash
+        log_operation clean REMOVED "$HOME/.local/share/Trash/info/a.trashinfo" "Trash info"'
+    run bash "$REPO/vole" history --json
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'"operation_count": 1,'* && "$output" != *trashinfo* ]]
 }

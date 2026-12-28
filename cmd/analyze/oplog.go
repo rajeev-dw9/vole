@@ -52,7 +52,7 @@ func moleLogDir() (string, bool) {
 		}
 		state = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(state, "mole"), true
+	return filepath.Join(state, "vole"), true
 }
 
 func operationsLogPath() (string, bool) {

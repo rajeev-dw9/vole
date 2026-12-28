@@ -1,0 +1,19 @@
+#!/bin/bash
+# Vole GUI launcher. PyGObject comes with the distribution's Python, so the
+# system interpreter is used even when another python3 is first on PATH.
+set -euo pipefail
+# Asked before Python starts: as root it would leave bytecode in the program's
+# folder that the user, or the package manager, cannot remove again.
+if [[ "$EUID" -eq 0 ]]; then
+    printf '%s\n' 'Run Vole as your own user, not as root.' >&2
+    exit 1
+fi
+here="$(cd "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
+py=/usr/bin/python3
+[[ -x "$py" ]] || py="$(command -v python3)"
+# "python3 -m" imports from the folder it is started in before anything else,
+# and an inherited PYTHONPATH can name such a folder too. Started in a downloads
+# folder, a json.py there would run as the user. / holds nobody's files.
+export PYTHONPATH="$here"
+cd /
+exec "$py" -m volegui "$@"

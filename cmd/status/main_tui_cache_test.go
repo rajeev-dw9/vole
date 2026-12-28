@@ -37,11 +37,13 @@ func TestStatusBodyCacheMatchesUncachedViews(t *testing.T) {
 	}{
 		{name: "wide_two_col", width: 120, height: 45},
 		{name: "narrow_stacked", width: 70, height: 45},
+		{name: "reduced_two_col", width: 80, height: 24},
 		{name: "short_too_small", width: 80, height: 10},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // the "c" key saves
 			metrics := sampleLinuxCachedViewMetrics()
 			cached := model{
 				width:         tc.width,

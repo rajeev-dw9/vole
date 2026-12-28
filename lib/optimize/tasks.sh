@@ -22,23 +22,49 @@ declare -a OPT_TASK_OUTCOMES=()
 OPT_RECLAIMED_BYTES=0
 _OPT_CURRENT=""
 
+# A question to a system tool, or a rebuild it does, never blocks the rest: a
+# stuck disk or service bus would otherwise hang the run at that step. 124
+# means the limit was reached. --foreground keeps the tool in this process
+# group, so a cancel reaches it at once.
+OPT_TOOL_SECONDS=30
+OPT_REBUILD_SECONDS=300
+opt_c() { LC_ALL=C LANG=C timeout --foreground -k 2 "$OPT_TOOL_SECONDS" "$@"; }
+opt_rebuild_c() { LC_ALL=C LANG=C timeout --foreground -k 2 "$OPT_REBUILD_SECONDS" "$@"; }
+
+# What a finished change is called: "refreshed", in a dry run "would be refreshed".
+opt_would() { if [[ "${DRY_RUN:-false}" == "true" ]]; then printf 'would be %s' "$1"; else printf '%s' "$1"; fi; }
+
 opt_line() {
+    mole_porcelain line "done" "$1"
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
         echo -e "  ${YELLOW}${ICON_DRY_RUN}${NC} $1"
     else
         echo -e "  ${GREEN}${ICON_SUCCESS}${NC} $1"
     fi
 }
-opt_warn() { echo -e "  ${YELLOW}${ICON_WARNING}${NC} $1"; }
-opt_gray() { echo -e "  ${GRAY}${ICON_EMPTY} $1${NC}"; }
-opt_sub() { echo -e "    ${GRAY}${ICON_SUBLIST}${NC} $1"; }
-opt_hint() { echo -e "    ${GRAY}$1${NC}"; }
+opt_warn() {
+    mole_porcelain line warn "$1"
+    echo -e "  ${YELLOW}${ICON_WARNING}${NC} $1"
+}
+opt_gray() {
+    mole_porcelain line note "$1"
+    echo -e "  ${GRAY}${ICON_EMPTY} $1${NC}"
+}
+opt_sub() {
+    mole_porcelain line sub "$1"
+    echo -e "    ${GRAY}${ICON_SUBLIST}${NC} $1"
+}
+opt_hint() {
+    mole_porcelain line hint "$1"
+    echo -e "    ${GRAY}$1${NC}"
+}
 # singular or plural verb phrase for a count
 opt_agree() { if [[ "$1" == "1" ]]; then printf '%s' "$2"; else printf '%s' "$3"; fi; }
 
 opt_outcome() {
     OPT_TASK_NAMES+=("$_OPT_CURRENT")
     OPT_TASK_OUTCOMES+=("$1")
+    mole_porcelain outcome "$_OPT_CURRENT" "$1"
 }
 
 opt_count() {
@@ -102,9 +128,9 @@ task_fonts() {
         return
     fi
     if [[ "${DRY_RUN:-false}" == "true" ]]; then
-        opt_line "Font cache refreshed"
+        opt_line "Font cache $(opt_would refreshed)"
         opt_outcome applied
-    elif mole_c fc-cache > /dev/null 2>&1; then
+    elif opt_rebuild_c fc-cache > /dev/null 2>&1; then
         opt_line "Font cache refreshed"
         log_operation optimize REBUILT "$MOLE_CACHE_HOME/fontconfig" "fc-cache"
         opt_outcome applied
@@ -124,10 +150,10 @@ task_launchers() {
     if command -v update-desktop-database > /dev/null 2>&1; then
         have_db=true
         if [[ "${DRY_RUN:-false}" != "true" ]]; then
-            mole_c update-desktop-database -q "$dir" > /dev/null 2>&1 || rc_db=$?
+            opt_rebuild_c update-desktop-database -q "$dir" > /dev/null 2>&1 || rc_db=$?
         fi
         if [[ $rc_db -eq 0 ]]; then
-            opt_line "App launcher index refreshed"
+            opt_line "App launcher index $(opt_would refreshed)"
             [[ "${DRY_RUN:-false}" == "true" ]] || log_operation optimize REBUILT "$dir/mimeinfo.cache" "update-desktop-database"
         else
             opt_warn "App launcher index refresh failed"
@@ -187,10 +213,13 @@ opt_hypr_commands() {
 
 # The program a shell command line starts, when that can be told without
 # running a shell: no expansions, pipes, lists or redirections. Leading env
-# assignments and the uwsm / app2unit launch wrappers are skipped. Prints
-# nothing when it cannot tell.
+# assignments, the uwsm / app2unit launch wrappers and Hyprland's own leading
+# rule block ("[workspace 2 silent] app") are skipped, and ~/ is the home as a
+# shell would read it. Prints nothing when it cannot tell.
 opt_command_program() {
     local cmd="$1" w i=0
+    # First, since a rule block may hold characters refused below.
+    if [[ "$cmd" =~ ^[[:space:]]*\[[^]]*\](.*)$ ]]; then cmd="${BASH_REMATCH[1]}"; fi
     [[ "$cmd" == *[\$\`\;\|\&\(\)\<\>\'\"\\]* ]] && return 0
     local -a words=()
     read -ra words <<< "$cmd"
@@ -205,7 +234,9 @@ opt_command_program() {
         elif [[ "$w" == -* && $i -gt 0 ]]; then
             :
         else
-            printf '%s' "$w"
+            # shellcheck disable=SC2088 # The tilde is text here, read from a config.
+            [[ "$w" == "~/"* ]] && w="$HOME/${w#"~/"}"
+            [[ "$w" == "~"* ]] || printf '%s' "$w"
             return 0
         fi
         i=$((i + 1))
@@ -245,6 +276,8 @@ task_autostart() {
         for f in "$dir"/*.desktop; do
             [[ -f "$f" && ! -L "$f" ]] || continue
             [[ "$(mole_desktop_field "$f" Hidden)" == "true" ]] && continue
+            # GNOME's own switch: the entry is off, not broken.
+            [[ "$(mole_desktop_field "$f" X-GNOME-Autostart-enabled)" == "false" ]] && continue
             checked=$((checked + 1))
             if ! opt_program_exists "$(mole_desktop_field "$f" TryExec)" ||
                 ! opt_program_exists "$(mole_desktop_exec_path "$f")"; then
@@ -349,7 +382,7 @@ task_icon_cache() {
     local failed=0
     if [[ "${DRY_RUN:-false}" != "true" ]]; then
         for t in "${themes[@]}"; do
-            if mole_c gtk-update-icon-cache -q -f "$t" > /dev/null 2>&1; then
+            if opt_rebuild_c gtk-update-icon-cache -q -f "$t" > /dev/null 2>&1; then
                 log_operation optimize REBUILT "$t/icon-theme.cache" "gtk-update-icon-cache"
             else
                 failed=$((failed + 1))
@@ -360,7 +393,7 @@ task_icon_cache() {
         opt_warn "Icon cache refresh failed for $(mole_count_label "$failed" theme)"
         opt_outcome failed
     else
-        opt_line "Icon cache refreshed for $(mole_count_label "${#themes[@]}" theme)"
+        opt_line "Icon cache $(opt_would refreshed) for $(mole_count_label "${#themes[@]}" theme)"
         opt_outcome applied
     fi
 }
@@ -369,12 +402,21 @@ task_icon_cache() {
 # answers nothing useful, which is "unavailable", never "healthy".
 opt_systemd_running() { command -v systemctl > /dev/null 2>&1 && [[ -d "${OPT_SYSTEMD_RUN_DIR:-/run/systemd/system}" ]]; }
 
+# It also answers. is-enabled prints nothing both when the service bus cannot
+# be reached and, on older versions, for a unit that does not exist, so its
+# silence means something only after this.
+opt_systemd_answers() {
+    local out
+    out=$(opt_c systemctl show --property=Version 2> /dev/null) || return 1
+    [[ -n "$out" ]]
+}
+
 # Unit names from `systemctl [--user] --failed`; returns 2 when systemd cannot
 # be asked (not running, or no user bus in an ssh login).
 opt_failed_units() {
     local out
     opt_systemd_running || return 2
-    out=$(mole_c systemctl "$@" --failed --no-legend --plain --no-pager 2> /dev/null) || return 2
+    out=$(opt_c systemctl "$@" --failed --no-legend --plain --no-pager 2> /dev/null) || return 2
     awk 'NF { print $1 }' <<< "$out"
 }
 
@@ -410,10 +452,10 @@ task_services() {
 
 task_orphans() {
     local out rc=0
-    out=$(mole_c pacman -Qtdq 2> /dev/null) || rc=$?
+    out=$(opt_c pacman -Qtdq 2> /dev/null) || rc=$?
     # pacman exits 1 both for "no match" and for a database it cannot read;
     # only a database that answers another query makes the empty list true.
-    if [[ $rc -eq 1 && -z "$out" ]] && mole_c pacman -Qq pacman > /dev/null 2>&1; then
+    if [[ $rc -eq 1 && -z "$out" ]] && opt_c pacman -Qq pacman > /dev/null 2>&1; then
         opt_line "No orphan packages"
         opt_outcome unchanged
         return
@@ -461,7 +503,7 @@ task_pacman_lock() {
         return
     fi
     if [[ $rc -ne 1 ]]; then
-        opt_gray "Package database is locked, and Mole cannot tell whether a package manager is running"
+        opt_gray "Package database is locked, and Vole cannot tell whether a package manager is running"
         opt_outcome unavailable
         return
     fi
@@ -476,17 +518,20 @@ task_pacman_lock() {
 # Zen, Thunderbird): every *.sqlite at the top of a profile except
 # cookies.sqlite, as Firefox's own idle maintenance compacts them; per-site
 # storage below the profile is not read. Newer Firefox keeps profiles under
-# ~/.config/mozilla/firefox, older under ~/.mozilla/firefox; both are read.
+# ~/.config/mozilla/firefox, older under ~/.mozilla/firefox; both are read, and
+# so are the folders of the Snap (Ubuntu's default Firefox) and the Flatpak.
 opt_browser_specs() {
     local c="$MOLE_CONFIG_HOME" chromium_dbs="History,Favicons,Web Data,Top Sites,Shortcuts" gecko="*.sqlite"
     cat << SPECS
-Chromium|chromium|$c/chromium|$chromium_dbs
+Chromium|chromium,chromium-browser|$c/chromium|$chromium_dbs
 Google Chrome|chrome|$c/google-chrome|$chromium_dbs
 Brave|brave|$c/BraveSoftware/Brave-Browser|$chromium_dbs
 Vivaldi|vivaldi-bin|$c/vivaldi|$chromium_dbs
 Microsoft Edge|msedge|$c/microsoft-edge|$chromium_dbs
 Firefox|firefox,firefox-esr,firefox-bin|$HOME/.mozilla/firefox|$gecko
 Firefox|firefox,firefox-esr,firefox-bin|$c/mozilla/firefox|$gecko
+Firefox|firefox,firefox-esr,firefox-bin|$HOME/snap/firefox/common/.mozilla/firefox|$gecko
+Firefox|firefox,firefox-esr,firefox-bin|$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox|$gecko
 Zen|zen,zen-bin|$HOME/.zen|$gecko
 Thunderbird|thunderbird,thunderbird-bin|$HOME/.thunderbird|$gecko
 SPECS
@@ -531,9 +576,11 @@ opt_sqlite_uri() {
 # touching the file: immutable=1 opens no lock, -wal or -shm (a plain
 # read-only open of a WAL database leaves both behind). Prints "<bytes> ok"
 # or "<bytes> damaged"; fails when the file is not a readable SQLite database.
+# -init /dev/null: a ~/.sqliterc with headers or a column mode would change
+# what is read here.
 opt_sqlite_inspect() {
     local out page free check
-    out=$(mole_c sqlite3 -batch "$(opt_sqlite_uri "$1")" 'PRAGMA page_size; PRAGMA freelist_count; PRAGMA quick_check;' 2> /dev/null) || return 1
+    out=$(opt_c sqlite3 -batch -init /dev/null "$(opt_sqlite_uri "$1")" 'PRAGMA page_size; PRAGMA freelist_count; PRAGMA quick_check;' 2> /dev/null) || return 1
     page=$(sed -n 1p <<< "$out")
     free=$(sed -n 2p <<< "$out")
     check=$(sed -n '3,$p' <<< "$out")
@@ -560,7 +607,7 @@ task_browser_dbs() {
         return
     fi
     local label owners root names db snapshot current size reclaim verdict rc after info
-    local found=0 compact=0 done_count=0 failed=0 unreadable=0 skipped_any=false
+    local found=0 compact=0 done_count=0 failed=0 unreadable=0 oversize=0 damaged=0 skipped_any=false
     local -a open=() unsure=() names_list=()
     while IFS='|' read -r label owners root names; do
         [[ -d "$root" && ! -L "$root" ]] || continue
@@ -589,7 +636,7 @@ task_browser_dbs() {
             }
             size="${snapshot##*:}"
             if ((size > MOLE_OPT_SQLITE_MAX_BYTES)); then
-                compact=$((compact + 1))
+                oversize=$((oversize + 1))
                 continue
             fi
             info=$(opt_sqlite_inspect "$db") || {
@@ -598,13 +645,13 @@ task_browser_dbs() {
             }
             reclaim="${info% *}"
             verdict="${info#* }"
-            if ((reclaim < MOLE_OPT_SQLITE_MIN_RECLAIM)); then
-                compact=$((compact + 1))
-                continue
-            fi
             # A damaged database is left for the browser to repair.
             if [[ "$verdict" != "ok" ]]; then
-                failed=$((failed + 1))
+                damaged=$((damaged + 1))
+                continue
+            fi
+            if ((reclaim < MOLE_OPT_SQLITE_MIN_RECLAIM)); then
+                compact=$((compact + 1))
                 continue
             fi
             if [[ "${DRY_RUN:-false}" == "true" ]]; then
@@ -616,7 +663,8 @@ task_browser_dbs() {
                 unreadable=$((unreadable + 1))
                 continue
             fi
-            if mole_c sqlite3 -batch -cmd '.timeout 2000' "$db" 'VACUUM;' > /dev/null 2>&1; then
+            # SQLite rolls a VACUUM back that the time limit cut off.
+            if opt_rebuild_c sqlite3 -batch -init /dev/null -cmd '.timeout 2000' "$db" 'VACUUM;' > /dev/null 2>&1; then
                 after=$(stat -c %s -- "$db" 2> /dev/null || echo "$size")
                 ((size > after)) && OPT_RECLAIMED_BYTES=$((OPT_RECLAIMED_BYTES + size - after))
                 done_count=$((done_count + 1))
@@ -635,21 +683,29 @@ task_browser_dbs() {
         opt_gray "$r may be open, its databases are left alone"
     done
     if ((done_count > 0)); then
-        opt_line "Compacted $(mole_count_label "$done_count" database), $(bytes_to_human "$OPT_RECLAIMED_BYTES") reclaimed"
+        if [[ "${DRY_RUN:-false}" == "true" ]]; then
+            opt_line "Would compact $(mole_count_label "$done_count" database), $(bytes_to_human "$OPT_RECLAIMED_BYTES") to reclaim"
+        else
+            opt_line "Compacted $(mole_count_label "$done_count" database), $(bytes_to_human "$OPT_RECLAIMED_BYTES") reclaimed"
+        fi
     fi
     ((compact > 0)) && opt_line "Already compact for $(mole_count_label "$compact" database)"
     ((unreadable > 0)) && opt_gray "$(mole_count_label "$unreadable" database) could not be read and $(opt_agree "$unreadable" "was" "were") left alone"
+    ((oversize > 0)) && opt_gray "$(mole_count_label "$oversize" database) $(opt_agree "$oversize" "is" "are") over 100MB and $(opt_agree "$oversize" "was" "were") left alone"
+    ((damaged > 0)) && opt_warn "$(mole_count_label "$damaged" database) $(opt_agree "$damaged" "looks" "look") damaged and $(opt_agree "$damaged" "was" "were") left alone, the browser repairs $(opt_agree "$damaged" "it" "them")"
     ((failed > 0)) && opt_warn "$(mole_count_label "$failed" database) could not be compacted and $(opt_agree "$failed" "was" "were") left as $(opt_agree "$failed" "it was" "they were")"
     if ((failed > 0)); then
         opt_outcome failed
+    elif ((damaged > 0)); then
+        opt_outcome attention
     elif ((done_count > 0)); then
         opt_outcome applied
     elif ((compact > 0)); then
         opt_outcome unchanged
-    elif [[ "$skipped_any" == true ]] || ((unreadable > 0)); then
+    elif [[ "$skipped_any" == true ]] || ((unreadable > 0 || oversize > 0)); then
         opt_outcome skipped
     elif ((found == 0)); then
-        opt_line "No browser databases found"
+        opt_line "No databases found in the browser folders Vole checks"
         opt_outcome unchanged
     else
         opt_outcome unchanged
@@ -662,18 +718,28 @@ task_trim() {
         opt_outcome unavailable
         return
     fi
-    local src opts rota gran type timer
-    src=$(findmnt -no SOURCE / 2> /dev/null) || src=""
+    local src opts rota="" gran="" type="" timer
+    # A question that got no answer is "unavailable", never a finding.
+    if ! src=$(opt_c findmnt -no SOURCE / 2> /dev/null) || [[ -z "$src" ]] ||
+        ! opts=$(opt_c findmnt -no OPTIONS / 2> /dev/null); then
+        opt_gray "TRIM check skipped, the root disk could not be read"
+        opt_outcome unavailable
+        return
+    fi
     src="${src%%\[*}"
-    opts=$(findmnt -no OPTIONS / 2> /dev/null) || opts=""
     if [[ "$src" != /dev/* ]]; then
-        opt_line "Root is not on a local disk, TRIM does not apply"
+        opt_line "Root is not on a plain disk device, TRIM is managed elsewhere"
         opt_outcome unchanged
         return
     fi
-    rota=$(lsblk -ndo ROTA -- "$src" 2> /dev/null | tr -d ' ') || rota=""
-    gran=$(lsblk -ndo DISC-GRAN -- "$src" 2> /dev/null | tr -d ' ') || gran=""
-    type=$(lsblk -ndo TYPE -- "$src" 2> /dev/null | tr -d ' ') || type=""
+    if ! rota=$(opt_c lsblk -ndo ROTA -- "$src" 2> /dev/null) ||
+        ! gran=$(opt_c lsblk -ndo DISC-GRAN -- "$src" 2> /dev/null) ||
+        ! type=$(opt_c lsblk -ndo TYPE -- "$src" 2> /dev/null); then
+        opt_gray "TRIM check skipped, the root disk could not be read"
+        opt_outcome unavailable
+        return
+    fi
+    rota="${rota//[[:space:]]/}" gran="${gran//[[:space:]]/}" type="${type//[[:space:]]/}"
     if [[ "$rota" == "1" ]]; then
         opt_line "Root disk is not an SSD, TRIM does not apply"
         opt_outcome unchanged
@@ -692,11 +758,18 @@ task_trim() {
     elif ! opt_systemd_running; then
         opt_gray "TRIM schedule unknown, systemd is not running"
         opt_outcome unavailable
+    elif ! opt_systemd_answers; then
+        opt_gray "TRIM schedule unknown, systemd could not be asked"
+        opt_outcome unavailable
     else
-        timer=$(mole_c systemctl is-enabled fstrim.timer 2> /dev/null || true)
+        timer=$(opt_c systemctl is-enabled fstrim.timer 2> /dev/null || true)
         if [[ "$timer" == "enabled" ]]; then
             opt_line "Weekly TRIM is on"
             opt_outcome unchanged
+        elif [[ -z "$timer" || "$timer" == "not-found" ]]; then
+            # A unit that exists always has a state, "disabled" included.
+            opt_gray "TRIM schedule unknown, this system has no fstrim.timer"
+            opt_outcome unavailable
         else
             opt_warn "TRIM is off for this SSD, so it slows down as it fills"
             opt_hint "Turn on weekly TRIM with sudo systemctl enable --now fstrim.timer"
@@ -711,12 +784,17 @@ task_power() {
         opt_outcome unavailable
         return
     fi
+    if ! opt_systemd_answers; then
+        opt_gray "Power check skipped, systemd could not be asked"
+        opt_outcome unavailable
+        return
+    fi
     local unit state
     local -a enabled=()
     # tuned-ppd is tuned's power-profiles-daemon shim and needs tuned, so the
     # pair counts as one manager.
     for unit in tlp power-profiles-daemon auto-cpufreq tuned; do
-        state=$(mole_c systemctl is-enabled "$unit.service" 2> /dev/null || true)
+        state=$(opt_c systemctl is-enabled "$unit.service" 2> /dev/null || true)
         [[ "$state" == "enabled" ]] && enabled+=("$unit")
     done
     if [[ ${#enabled[@]} -ge 2 ]]; then
@@ -754,7 +832,9 @@ OPT_ELF_PATHS_RE="${OPT_ELF_PATHS_RE:-^(/usr/bin/|/usr/lib/|/usr/libexec/|/opt/)
 opt_bounded_find() {
     local errfile="$1" rc=0
     shift
-    timeout "$OPT_SCAN_SECONDS" find "$@" 2> "$errfile" || rc=$?
+    # --foreground: in a process group of its own find would not get the
+    # signal of a cancel, and the run would end only when the search does.
+    timeout --foreground -k 2 "$OPT_SCAN_SECONDS" find "$@" 2> "$errfile" || rc=$?
     if [[ $rc -eq 0 || $rc -eq 1 ]]; then
         return 0
     fi
@@ -804,7 +884,7 @@ opt_config_merges() {
             opt_gray "Config merge check stopped after ${OPT_SCAN_SECONDS}s, ${OPT_ETC_DIR} was not fully searched"
             opt_outcome unavailable
         elif ((unreadable > 0)); then
-            opt_line "No pending config merges in the folders Mole can read"
+            opt_line "No pending config merges in the folders Vole can read"
             opt_gray "$(mole_count_label "$unreadable" folder) in ${OPT_ETC_DIR} can only be read by root"
             opt_outcome unchanged
         else
@@ -845,7 +925,7 @@ opt_config_merges() {
 # orphans. On Ubuntu older kernels show up here too, by apt's own rule.
 task_apt_autoremove() {
     local out rc=0
-    out=$(mole_c apt-get -s autoremove 2> /dev/null) || rc=$?
+    out=$(opt_c apt-get -s autoremove 2> /dev/null) || rc=$?
     if [[ $rc -ne 0 ]] || ! grep -qE '^[0-9]+ upgraded, ' <<< "$out"; then
         opt_gray "Unneeded package check skipped, apt could not be asked"
         opt_outcome unavailable
@@ -871,7 +951,7 @@ task_apt_autoremove() {
 task_apt_residual() {
     local out rc=0
     # shellcheck disable=SC2016 # dpkg-query's own format fields
-    out=$(mole_c dpkg-query -W -f='${db:Status-Abbrev}|${Package}\n' 2> /dev/null) || rc=$?
+    out=$(opt_c dpkg-query -W -f='${db:Status-Abbrev}|${Package}\n' 2> /dev/null) || rc=$?
     if [[ $rc -ne 0 || -z "$out" ]]; then
         opt_gray "Leftover config check skipped, dpkg could not be asked"
         opt_outcome unavailable
@@ -1007,7 +1087,7 @@ opt_stale_runtime_owners() {
     local foreign="$1" label="$2" current="$3" d owners p
     shift 3
     for d in "$@"; do
-        owners=$(mole_c pacman -Qqo -- "$d" 2> /dev/null) || continue
+        owners=$(opt_c pacman -Qqo -- "$d" 2> /dev/null) || continue
         while IFS= read -r p; do
             [[ -n "$p" ]] || continue
             # the old runtime's own package (python311) is not broken
@@ -1033,8 +1113,8 @@ opt_missing_library_pkgs() {
     local -a pkgs=()
     mapfile -t pkgs < "$foreign"
     [[ ${#pkgs[@]} -gt 0 ]] || { rm -rf -- "$tmp"; return 0; }
-    mole_c pacman -Ql -- "${pkgs[@]}" 2> /dev/null > "$tmp/ql" || true
-    mole_c "$ldconfig_bin" -p 2> /dev/null | awk 'NF >= 3 && $1 ~ /\.so/ { print $1 }' > "$tmp/cache" || true
+    opt_c pacman -Ql -- "${pkgs[@]}" 2> /dev/null > "$tmp/ql" || true
+    opt_c "$ldconfig_bin" -p 2> /dev/null | awk 'NF >= 3 && $1 ~ /\.so/ { print $1 }' > "$tmp/cache" || true
     # candidate files: not folders, in the places programs live
     OPT_RE="$OPT_ELF_PATHS_RE" awk 'BEGIN { re = ENVIRON["OPT_RE"] } { p = substr($0, index($0, " ") + 1) } p !~ /\/$/ && p ~ re && p !~ /\.(py|pyc|png|svg|json|xml|h|a|txt|md|js|html|css)$/ { print p }' "$tmp/ql" | LC_ALL=C sort -u | head -n 30000 > "$tmp/files"
     local -a batch=()
@@ -1046,13 +1126,13 @@ opt_missing_library_pkgs() {
         n=$((n + 1))
         if ((${#batch[@]} == 400)); then
             # /dev/null keeps readelf printing "File:" headers for a batch of one
-            mole_c readelf -d -W -- "${batch[@]}" /dev/null >> "$tmp/readelf" 2> /dev/null || true
+            opt_c readelf -d -W -- "${batch[@]}" /dev/null >> "$tmp/readelf" 2> /dev/null || true
             batch=()
             if ((SECONDS - started >= OPT_SCAN_SECONDS)); then rc=124; break; fi
         fi
     done < "$tmp/files"
     if [[ $rc -eq 0 && ${#batch[@]} -gt 0 ]]; then
-        mole_c readelf -d -W -- "${batch[@]}" /dev/null >> "$tmp/readelf" 2> /dev/null || true
+        opt_c readelf -d -W -- "${batch[@]}" /dev/null >> "$tmp/readelf" 2> /dev/null || true
     fi
     # name<TAB>soname<TAB>file<TAB>runpath for each NEEDED the cache and the
     # package's own files cannot answer
@@ -1110,8 +1190,8 @@ opt_missing_library_pkgs() {
 
 task_rebuild() {
     local out rc=0
-    out=$(mole_c pacman -Qmq 2> /dev/null) || rc=$?
-    if [[ $rc -eq 1 && -z "$out" ]] && mole_c pacman -Qq pacman > /dev/null 2>&1; then
+    out=$(opt_c pacman -Qmq 2> /dev/null) || rc=$?
+    if [[ $rc -eq 1 && -z "$out" ]] && opt_c pacman -Qq pacman > /dev/null 2>&1; then
         opt_line "No packages from outside the repositories"
         opt_outcome unchanged
         return
@@ -1261,7 +1341,7 @@ task_unowned() {
         opt_outcome unavailable
         return
     }
-    if ! mole_c pacman -Qlq 2> /dev/null | sed 's|/$||' | LC_ALL=C sort -u > "$tmp/owned" || [[ ! -s "$tmp/owned" ]]; then
+    if ! opt_c pacman -Qlq 2> /dev/null | sed 's|/$||' | LC_ALL=C sort -u > "$tmp/owned" || [[ ! -s "$tmp/owned" ]]; then
         rm -rf -- "$tmp"
         opt_gray "Unowned file check skipped, pacman could not list its files"
         opt_outcome unavailable

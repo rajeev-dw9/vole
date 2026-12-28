@@ -69,8 +69,13 @@ mole_mount_of() {
 # review is still seen right before rm. Under a snapshot the path's physical
 # spelling is the folder's plus the rest of $1, which holds only because the
 # caller (mole_cache_child_ok) has already refused a symlink below the home.
+# With "cache" as $2, a mount point above $1 counts too when it is the cache
+# folder itself or sits between that and the shared folder holding it
+# (_mole_mount_base): someone mounted other data on that cache folder, and
+# its children look like ordinary cache entries. The same holds for a path
+# under a snapshot taken with "cache".
 mole_mount_within() {
-    local path="$1" parent phys esc mp
+    local path="$1" above="${2:-}" parent phys esc mp base="" esc_base=""
     [[ "$path" == /* && "$path" != / && "$path" != */ ]] || return 2
     [[ -L "$path" ]] && return 1
     if [[ -n "${_MOLE_MOUNT_SNAP_ROOT:-}" && "$path" == "$_MOLE_MOUNT_SNAP_ROOT/"* ]]; then
@@ -78,8 +83,11 @@ mole_mount_within() {
         [[ -n "$_MOLE_MOUNT_SNAP_LIST" ]] || return 1
         _mole_escape_mount esc "$_MOLE_MOUNT_SNAP_PHYS/${path#"$_MOLE_MOUNT_SNAP_ROOT/"}"
         while IFS= read -r mp; do
-            [[ "$mp" == "$esc" || "$mp" == "$esc"/* ]] && return 0
-        done <<< "$_MOLE_MOUNT_SNAP_LIST"
+            [[ "$mp" == "$esc" || "$mp" == "$esc"/* || "$esc" == "$mp"/* ]] && return 0
+            :
+        # A here-string bash cannot buffer (bash before 5.1 on a full disk)
+        # must not read as "nothing mounted".
+        done <<< "$_MOLE_MOUNT_SNAP_LIST" || return 2
         return 1
     fi
     parent="${path%/*}"
@@ -87,34 +95,73 @@ mole_mount_within() {
     parent=$(readlink -e -- "$parent" 2> /dev/null) || return 2
     phys="${parent%/}/${path##*/}"
     _mole_escape_mount esc "$phys"
-    _mole_mounts_at_or_below "$esc" > /dev/null
+    if [[ "$above" == cache ]]; then
+        _mole_mount_base base "${path%/*}" "$parent"
+        _mole_escape_mount esc_base "$base"
+    fi
+    _mole_mounts_at_or_below "$esc" "$esc_base" > /dev/null
+}
+
+# Sets the variable named $1 to the physical path of the shared folder that
+# $2, a folder below the home, belongs to; $3 is $2's own physical path. The
+# home, the XDG folders and the like may be mounts of their own (a second
+# disk, a btrfs subvolume): whatever sits in them is still what its name says.
+# Empty when $2 is not below any of them.
+_mole_mount_base() {
+    local _dir="$2" _phys="$3" _b _best=""
+    for _b in "$HOME" "$MOLE_CACHE_HOME" "$MOLE_CONFIG_HOME" "$MOLE_DATA_HOME" "$MOLE_STATE_HOME" \
+        "$MOLE_TRASH_DIR" "$HOME/.local" "$HOME/.var" "$HOME/.var/app" "$HOME/snap"; do
+        [[ "$_dir" == "$_b" || "$_dir" == "$_b"/* ]] || continue
+        ((${#_b} > ${#_best})) && _best="$_b"
+    done
+    [[ -n "$_best" ]] && _best="${_phys%"${_dir#"$_best"}"}"
+    printf -v "$1" '%s' "$_best"
+}
+
+# 0 when the cache folder $1 is a mount point, or sits below one that is not
+# a shared folder; 1 when not, 2 when it cannot be told. mole_cache_child_ok
+# refuses every child of such a folder; clean asks this once to say why.
+mole_cache_root_mounted() {
+    local root="$1" phys esc base="" esc_base=""
+    [[ "$root" == /* && "$root" != / && "$root" != */ ]] || return 2
+    phys=$(readlink -e -- "$root" 2> /dev/null) || return 2
+    _mole_mount_base base "$root" "$phys"
+    # A name no path can have, so only the mounts above it are asked for.
+    _mole_escape_mount esc "$phys//"
+    _mole_escape_mount esc_base "$base"
+    _mole_mounts_at_or_below "$esc" "$esc_base" > /dev/null
 }
 
 # Prints the mount points, as the table spells them, at or below the escaped
 # physical path $1. Exit 0 when there is one, 1 when there is none, 2 when
 # the table cannot be read. Compared as strings, so a path holding regex or
-# glob characters means only itself.
+# glob characters means only itself. With an escaped folder as $2, mount
+# points above $1 but strictly below that folder are printed too.
 _mole_mounts_at_or_below() {
     [[ -r "$_MOLE_MOUNTINFO" ]] || return 2
     # ENVIRON, not -v: awk -v would turn the table's \040 back into a space.
-    MOLE_MOUNT_PREFIX="$1" LC_ALL=C awk '
-        BEGIN { p = ENVIRON["MOLE_MOUNT_PREFIX"] }
-        $5 == p || index($5, p "/") == 1 { print $5; found = 1 }
+    MOLE_MOUNT_PREFIX="$1" MOLE_MOUNT_BASE="${2:-}" LC_ALL=C awk '
+        BEGIN { p = ENVIRON["MOLE_MOUNT_PREFIX"]; b = ENVIRON["MOLE_MOUNT_BASE"] }
+        $5 == p || index($5, p "/") == 1 ||
+            (b != "" && index($5, b "/") == 1 && index(p, $5 "/") == 1) { print $5; found = 1 }
         END { exit found ? 0 : 1 }' "$_MOLE_MOUNTINFO" 2> /dev/null
 }
 
 # Takes the snapshot mole_mount_within reads for paths below the folder $1:
-# its physical path and the mount points at or below it. The caller declares
+# its physical path and the mount points at or below it, or above it up to the
+# shared folder it belongs to (_mole_mount_base). The caller declares
 # _MOLE_MOUNT_SNAP_ROOT, _MOLE_MOUNT_SNAP_PHYS and _MOLE_MOUNT_SNAP_LIST local.
 # On failure no snapshot is set, so every check reads the table itself and
 # refuses when it cannot.
 mole_mount_snapshot() {
-    local root="$1" phys esc list rc=0
+    local root="$1" phys esc list rc=0 base="" esc_base=""
     _MOLE_MOUNT_SNAP_ROOT="" _MOLE_MOUNT_SNAP_PHYS="" _MOLE_MOUNT_SNAP_LIST=""
     [[ "$root" == /* && "$root" != / && "$root" != */ ]] || return 1
     phys=$(readlink -e -- "$root" 2> /dev/null) || return 1
     _mole_escape_mount esc "$phys"
-    list=$(_mole_mounts_at_or_below "$esc") || rc=$?
+    _mole_mount_base base "$root" "$phys"
+    _mole_escape_mount esc_base "$base"
+    list=$(_mole_mounts_at_or_below "$esc" "$esc_base") || rc=$?
     ((rc <= 1)) || return 1
     _MOLE_MOUNT_SNAP_ROOT="$root" _MOLE_MOUNT_SNAP_PHYS="$phys" _MOLE_MOUNT_SNAP_LIST="$list"
 }

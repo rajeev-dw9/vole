@@ -19,6 +19,7 @@ type AppInfo struct {
 	ID             string  `json:"id,omitempty"` // application id from the cgroup, e.g. org.mozilla.firefox
 	Kind           string  `json:"kind"`         // "app" or "process"
 	PID            int     `json:"pid,omitempty"`
+	PIDs           []int   `json:"pids,omitempty"` // every process behind an "app" row; a "process" row has only pid
 	Processes      int     `json:"processes"`
 	CPU            float64 `json:"cpu"`    // percent of one core, summed
 	Memory         float64 `json:"memory"` // percent of physical memory, summed
@@ -29,7 +30,13 @@ type AppInfo struct {
 const (
 	appKindApp     = "app"
 	appKindProcess = "process"
-	topAppRows     = 5
+
+	// The JSON carries the busiest rows by CPU and the largest by memory, so an
+	// idle process holding much memory is listed too.
+	topAppRowsPerRanking = 25
+	// GPU memory costs a walk through every fd of a process, so only the first
+	// rows are measured.
+	gpuAppRows = 5
 )
 
 // parseAppCgroup returns the application id and the launcher from the content
@@ -233,6 +240,7 @@ func groupProcesses(procs []ProcessInfo) []AppInfo {
 			byApp[p.AppID] = a
 		}
 		a.Processes++
+		a.PIDs = append(a.PIDs, p.PID)
 		a.CPU += p.CPU
 		a.Memory += p.Memory
 		a.MemoryBytes += p.MemoryBytes
@@ -274,15 +282,39 @@ func topApps(procs []ProcessInfo, limit int, dirs []string) []AppInfo {
 	return rows
 }
 
-// buildTopApps is the one call the collector makes per process sample: group,
-// measure GPU memory for the rows on screen, then name them.
-func buildTopApps(root string, procs []ProcessInfo, now time.Time) []AppInfo {
-	rows := groupProcesses(procs)
-	if len(rows) > topAppRows {
-		rows = rows[:topAppRows]
+// topRowsByCPUOrMemory returns the rows that are in the top limit by CPU or by
+// memory. rows must be in CPU order, and the result keeps it.
+func topRowsByCPUOrMemory(rows []AppInfo, limit int) []AppInfo {
+	if len(rows) <= limit {
+		return rows
 	}
+	byMemory := make([]int, len(rows))
+	for i := range byMemory {
+		byMemory[i] = i
+	}
+	sort.SliceStable(byMemory, func(i, j int) bool {
+		return rows[byMemory[i]].MemoryBytes > rows[byMemory[j]].MemoryBytes
+	})
+	keep := make([]bool, len(rows))
+	for i := range limit {
+		keep[i] = true
+		keep[byMemory[i]] = true
+	}
+	top := make([]AppInfo, 0, 2*limit)
+	for i, row := range rows {
+		if keep[i] {
+			top = append(top, row)
+		}
+	}
+	return top
+}
+
+// buildTopApps is the one call the collector makes per process sample: group,
+// measure GPU memory for the first rows, then name them.
+func buildTopApps(root string, procs []ProcessInfo, now time.Time) []AppInfo {
+	rows := topRowsByCPUOrMemory(groupProcesses(procs), topAppRowsPerRanking)
 	if root != "" {
-		attachGPUMemory(root, procs, rows, now)
+		attachGPUMemory(root, procs, rows[:min(len(rows), gpuAppRows)], now)
 		if len(rows) > 0 && len(procs) > 0 {
 			byApp := make(map[string]*AppInfo, len(rows))
 			byPID := make(map[int]*AppInfo, len(rows))

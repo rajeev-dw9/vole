@@ -1,36 +1,16 @@
 {
   "spec": 0,
-  "name": "Mole",
-  "macos": {
-    "id": "mole",
-    "paths": [
-      { "path": "~/.config/mole", "kind": "config", "shared_with": ["com.tw93.MoleApp"] },
-      { "path": "~/.cache/mole", "kind": "cache" },
-      { "path": "~/Library/Logs/mole", "kind": "log", "shared_with": ["com.tw93.MoleApp"] },
-      { "path": "/usr/local/bin/mole", "kind": "component" },
-      { "path": "/usr/local/bin/mo", "kind": "component" }
-    ]
-  },
-  "windows": {
-    "id": "Mole CLI",
-    "paths": [
-      { "path": "%USERPROFILE%\\.config\\mole", "kind": "config" },
-      { "path": "%USERPROFILE%\\.config\\mole\\operations.log", "kind": "log" },
-      { "path": "%USERPROFILE%\\.config\\mole\\mole_debug_session.log", "kind": "log" },
-      { "path": "%USERPROFILE%\\.cache\\mole", "kind": "cache" }
-    ],
-    "registrations": [
-      { "type": "path-entry", "id": "%LOCALAPPDATA%\\Programs\\mole-cli" }
-    ]
-  },
+  "name": "Vole",
   "linux": {
-    "id": "mole",
+    "id": "vole",
     "paths": [
-      { "path": "$XDG_CONFIG_HOME/mole", "kind": "config" },
-      { "path": "$XDG_CACHE_HOME/mole", "kind": "cache" },
-      { "path": "$XDG_STATE_HOME/mole", "kind": "log" },
-      { "path": "~/.local/bin/mole", "kind": "component" },
-      { "path": "~/.local/bin/mo", "kind": "component" }
+      { "path": "$XDG_CONFIG_HOME/vole", "kind": "config" },
+      { "path": "$XDG_CACHE_HOME/vole", "kind": "cache" },
+      { "path": "$XDG_STATE_HOME/vole", "kind": "log" },
+      { "path": "~/.local/bin/vole", "kind": "component" },
+      { "path": "~/.local/bin/vole-gui", "kind": "component" },
+      { "path": "$XDG_DATA_HOME/applications/io.github.vole.Vole.desktop", "kind": "component" },
+      { "path": "$XDG_DATA_HOME/icons/hicolor/scalable/apps/io.github.vole.Vole.svg", "kind": "component" }
     ]
   }
 }

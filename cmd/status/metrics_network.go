@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/shirou/gopsutil/v4/net"
 )
@@ -27,9 +29,9 @@ const (
 
 // noiseInterfacePrefixes are loopback and container or VM plumbing: Docker's
 // bridge and per-container veth pairs, user-defined bridges (br-<id>), libvirt
-// virbr and vnet taps. They carry traffic that the physical interface already
+// virbr and vnet taps, and the podman, LXC, LXD and Incus bridges. They carry traffic that the physical interface already
 // counted, or none a person looks at.
-var noiseInterfacePrefixes = [...]string{"lo", "docker", "veth", "br-", "virbr", "vnet", "cni", "flannel"}
+var noiseInterfacePrefixes = [...]string{"lo", "docker", "veth", "br-", "virbr", "vnet", "cni", "flannel", "podman", "lxcbr", "lxdbr", "incusbr"}
 
 func collectIOCountersSafely() (stats []net.IOCountersStat, err error) {
 	defer func() {
@@ -52,12 +54,14 @@ func (c *Collector) primeNetworkCounters(now time.Time) {
 }
 
 // Only full collection re-reads the route table; fast frames reuse the latest route.
-func (c *Collector) collectNetworkFull(now time.Time) []NetworkStatus {
+func (c *Collector) collectNetworkFull(clock func() time.Time) []NetworkStatus {
 	c.defaultNetInterface = defaultRouteFunc()
-	return c.collectNetwork(now)
+	return c.collectNetwork(clock)
 }
 
-func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
+// collectNetwork reads clock right after the counters, so a rate is divided by
+// the time that really passed between two reads (see collectDiskIO).
+func (c *Collector) collectNetwork(clock func() time.Time) []NetworkStatus {
 	if c.prevNet == nil {
 		c.prevNet = make(map[string]networkSample)
 	}
@@ -69,6 +73,7 @@ func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
 	}
 
 	stats, err := collectIOCountersSafely()
+	now := clock()
 	if err != nil {
 		// Restricted environments can hide /proc/net/dev.
 		// Degrade gracefully to keep status output available.
@@ -124,6 +129,10 @@ func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
 		c.prevNet[s.Name] = networkSample{IOCountersStat: s, at: now}
 	}
 
+	markCarriedInterfaces(result)
+	// Total before the cap below, or a busy bond could push its members out.
+	totalRx, totalTx := networkTotals(result)
+
 	sort.Slice(result, func(i, j int) bool {
 		// Keep the routed tunnel visible even when its physical carrier is busier.
 		if result[i].defaultTunnel != result[j].defaultTunnel {
@@ -142,8 +151,6 @@ func (c *Collector) collectNetwork(now time.Time) []NetworkStatus {
 		}
 		result = result[:3]
 	}
-
-	totalRx, totalTx := networkTotals(result)
 
 	// Update history using the global/aggregated stats
 	c.rxHistoryBuf.Add(totalRx)
@@ -201,15 +208,69 @@ func isTunnelInterface(name string) bool {
 
 // Tunnel and carrier counters describe overlapping traffic. Keep both as
 // interface rows, but use the routed tunnel for the card and history totals.
+// Interfaces stacked on a counted one repeat its bytes and are left out.
 func networkTotals(stats []NetworkStatus) (rx, tx float64) {
 	for _, n := range stats {
 		if n.defaultTunnel {
 			return n.RxRateMBs, n.TxRateMBs
 		}
+		if n.carried {
+			continue
+		}
 		rx += n.RxRateMBs
 		tx += n.TxRateMBs
 	}
 	return rx, tx
+}
+
+// markCarriedInterfaces flags bridges, bonds, VLANs and the like whose traffic
+// also passes an interface below them that is in rows. The lower one is the one
+// to count: a bridge's own counters miss what its virtual machines exchange
+// with the network. A virtual machine's tap is left out too, like libvirt's
+// vnet: the card behind its bridge counted the same bytes.
+func markCarriedInterfaces(rows []NetworkStatus) {
+	inRows := make(map[string]bool, len(rows))
+	withoutTaps := make(map[string]bool, len(rows))
+	for _, n := range rows {
+		inRows[n.Name] = true
+		if !isBridgedTap(n.Name) {
+			withoutTaps[n.Name] = true
+		}
+	}
+	for i := range rows {
+		below := inRows
+		if rows[i].defaultRoute {
+			// With only taps below it, the routed bridge is this machine's one
+			// way out (a firewall VM owns the card), so it has to be counted.
+			below = withoutTaps
+		}
+		rows[i].carried = isBridgedTap(rows[i].Name) || reachesCountedInterface(rows[i].Name, below, 0)
+	}
+}
+
+// isBridgedTap reports a tap that belongs to a bridge, as qemu and Proxmox set
+// up for virtual machines. A tap on its own can be a VPN and stays counted.
+func isBridgedTap(name string) bool {
+	return strings.HasPrefix(name, "tap") && pathExists(filepath.Join(sysRoot, "sys/class/net", name, "master"))
+}
+
+// reachesCountedInterface follows the kernel's lower_<name> links downwards.
+// The kernel allows at most 8 levels of nesting.
+func reachesCountedInterface(name string, counted map[string]bool, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	entries, err := os.ReadDir(filepath.Join(sysRoot, "sys/class/net", name))
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		lower, ok := strings.CutPrefix(entry.Name(), "lower_")
+		if ok && (counted[lower] || reachesCountedInterface(lower, counted, depth+1)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Collector) getInterfaceIPsCached(now time.Time) map[string]string {
@@ -281,11 +342,7 @@ func collectProxyFromEnv(getenv func(string) string) ProxyStatus {
 			proxyType = "SOCKS"
 		}
 
-		host := parseProxyHost(val)
-		if host == "" {
-			host = val
-		}
-		return ProxyStatus{Enabled: true, Type: proxyType, Host: host}
+		return ProxyStatus{Enabled: true, Type: proxyType, Host: proxyHost(val)}
 	}
 
 	return ProxyStatus{Enabled: false}
@@ -321,6 +378,31 @@ func collectProxyFromTunInterfaces() ProxyStatus {
 	// Keep the existing JSON type value for automation consumers. IsTunnel is
 	// the presentation hint that lets the terminal UI use an honest label.
 	return ProxyStatus{Enabled: true, Type: "TUN", Host: host, IsTunnel: true}
+}
+
+// proxyHost returns host[:port] of a proxy setting for display and JSON, never
+// its credentials. An unescaped #, / or ? in a password makes url.Parse end the
+// host early and return the user name and part of the password, so anything with
+// an "@" is cut by hand. "" when no safe host can be named.
+func proxyHost(raw string) string {
+	if !strings.Contains(raw, "@") {
+		if host := parseProxyHost(raw); host != "" {
+			return host
+		}
+	}
+	rest := raw
+	if _, after, ok := strings.Cut(rest, "://"); ok {
+		rest = after
+	}
+	rest = rest[strings.LastIndexByte(rest, '@')+1:]
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	// "%" can hide an encoded "@".
+	if strings.ContainsFunc(rest, unicode.IsSpace) || strings.Contains(rest, "%") {
+		return ""
+	}
+	return rest
 }
 
 func parseProxyHost(raw string) string {

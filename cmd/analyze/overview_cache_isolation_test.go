@@ -65,7 +65,7 @@ func TestFilteredOverviewKeepsItsSizeAfterFullBrowse(t *testing.T) {
 							// between reusing it and taking its own measurement.
 							removeOverviewSnapshots(path)
 							entry := dirEntry{Name: row.name, Path: path, IsDir: true, Size: -1}
-							overview := performOverviewScanForJSONWithEntries("/", nil, []dirEntry{entry})
+							overview := performOverviewScanForJSONWithEntries("/", nil, []dirEntry{entry}, scanCacheReuse)
 							if len(overview.Entries) != 1 || overview.Entries[0].Size != want {
 								t.Fatalf("JSON overview = %+v, want %d", overview.Entries, want)
 							}

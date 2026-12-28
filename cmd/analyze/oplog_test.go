@@ -9,10 +9,10 @@ import (
 )
 
 // TestMain keeps every test in this package off the user's real Mole logs:
-// the delete commands now append to $XDG_STATE_HOME/mole, and a test that
+// the delete commands now append to $XDG_STATE_HOME/vole, and a test that
 // forgets to repoint HOME must not land rows in the real operations.log.
 func TestMain(m *testing.M) {
-	scratch, err := os.MkdirTemp("", "mole-analyze-logs-")
+	scratch, err := os.MkdirTemp("", "vole-analyze-logs-")
 	if err != nil {
 		panic(err)
 	}
@@ -37,7 +37,7 @@ func enableAnalyzeLogs(t *testing.T) (string, string) {
 	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("MO_NO_OPLOG", "")
 	t.Setenv("MOLE_DELETE_LOG", "")
-	logDir := filepath.Join(home, ".local", "state", "mole")
+	logDir := filepath.Join(home, ".local", "state", "vole")
 	return filepath.Join(logDir, "operations.log"), filepath.Join(logDir, "deletions.log")
 }
 
@@ -280,16 +280,16 @@ func TestOperationsLogPathFollowsXDGStateHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", "")
-	if got, ok := operationsLogPath(); !ok || got != filepath.Join(home, ".local", "state", "mole", "operations.log") {
+	if got, ok := operationsLogPath(); !ok || got != filepath.Join(home, ".local", "state", "vole", "operations.log") {
 		t.Fatalf("default operations log = %q, %v", got, ok)
 	}
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
-	if got, ok := operationsLogPath(); !ok || got != filepath.Join(state, "mole", "operations.log") {
+	if got, ok := operationsLogPath(); !ok || got != filepath.Join(state, "vole", "operations.log") {
 		t.Fatalf("XDG operations log = %q, %v", got, ok)
 	}
 	t.Setenv("XDG_STATE_HOME", "relative/state")
-	if got, _ := operationsLogPath(); got != filepath.Join(home, ".local", "state", "mole", "operations.log") {
+	if got, _ := operationsLogPath(); got != filepath.Join(home, ".local", "state", "vole", "operations.log") {
 		t.Fatalf("relative XDG_STATE_HOME must be ignored, got %q", got)
 	}
 }

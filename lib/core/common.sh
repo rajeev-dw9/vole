@@ -3,6 +3,14 @@
 
 set -euo pipefail
 
+# Vole counts on GNU coreutils and findutils. BusyBox tools answer the same
+# questions with an error, which every check here reads as "leave it alone",
+# so clean would call a full disk clean.
+if ! readlink -e -- / / > /dev/null 2>&1; then
+    printf '%s\n' 'Vole needs GNU coreutils and findutils (on Alpine: apk add coreutils findutils procps).' >&2
+    exit 1
+fi
+
 _MOLE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_MOLE_COMMON_DIR/base.sh"
 source "$_MOLE_COMMON_DIR/ui.sh"
@@ -13,7 +21,7 @@ source "$_MOLE_COMMON_DIR/snapshots.sh"
 # Refuse root: user state must never be touched with inherited privileges.
 mole_refuse_root() {
     if [[ "$EUID" -eq 0 ]]; then
-        printf '%s\n' 'Run Mole without sudo; it asks for sudo itself when a step needs it.' >&2
+        printf '%s\n' 'Run Vole without sudo; it asks for sudo itself when a step needs it.' >&2
         exit 1
     fi
 }
@@ -26,10 +34,22 @@ mole_refuse_root() {
 MOLE_SUDO_KEEPALIVE_PID=""
 MOLE_SUDO_OWNED=false
 MOLE_SUDO_FAILED=false
+# Set by a command, never read from the environment: sudo may ask through
+# SUDO_ASKPASS when there is no terminal.
+MOLE_SUDO_ASKPASS_OK=false
 mole_sudo_ready() {
     [[ "$MOLE_SUDO_FAILED" == true ]] && return 1
     if ! sudo -n true 2> /dev/null; then
         if [[ ! -t 0 || ! -r /dev/tty || ! -w /dev/tty ]]; then
+            # No terminal to ask on. When the calling command allowed it (a
+            # front end drives it) and sudo's own askpass program is set, sudo
+            # runs that program and reads the password from it: Vole still
+            # never holds it. Otherwise nothing is asked.
+            if [[ "$MOLE_SUDO_ASKPASS_OK" == true && -n "${SUDO_ASKPASS:-}" && -x "${SUDO_ASKPASS:-}" ]] \
+                && sudo -A -v -p "Vole: administrator password" 2> /dev/null; then
+                MOLE_SUDO_OWNED=true
+                return 0
+            fi
             MOLE_SUDO_FAILED=true
             return 1
         fi
@@ -73,6 +93,28 @@ mole_sudo_end() {
         sudo -k 2> /dev/null || true
         MOLE_SUDO_OWNED=false
     fi
+}
+
+# One real run of a command at a time: two would each claim the same freed space
+# and log every removal twice. The lock is held on descriptor 198 until the
+# shell ends, and closed for the tools that may leave a process behind. A lock
+# that cannot be made (a full disk, no flock) never stops a run.
+mole_run_lock() {
+    local file="$MOLE_STATE_DIR/$1.lock" rc=0 held=75
+    [[ "$MOLE_PORCELAIN_FD" != 198 ]] && command -v flock > /dev/null 2>&1 || return 0
+    (umask 077 && mkdir -p -- "$MOLE_STATE_DIR" && [[ ! -L "$file" ]] && : >> "$file") 2> /dev/null || return 0
+    { exec 198>> "$file"; } 2> /dev/null || return 0
+    flock -n -E "$held" 198 2> /dev/null || rc=$?
+    [[ $rc -ne $held ]] && return 0
+    echo "Another vole $1 is running. Wait for it to finish, then run this again." >&2
+    return 1
+}
+
+# Something was removed, so the sizes analyze recorded are wrong. It would show
+# them for days: a folder deep down leaves no trace on the ones above it.
+mole_forget_analyzer_sizes() {
+    find "$MOLE_CACHE_HOME/vole/analyzer" -maxdepth 1 -type f \( -name '*.cache' -o -name overview_sizes.json \) \
+        -delete 2> /dev/null || true
 }
 
 # Y/Enter confirms, anything else cancels.

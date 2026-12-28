@@ -7,24 +7,30 @@ make_cache() {
     head -c 65536 /dev/zero > "$1/entry/blob"
 }
 
+# A cache folder with the tag uv writes into its own.
+make_uv_cache() {
+    make_cache "$1"
+    echo "Signature: 8a477f597d28d172789f06886806bc55" > "$1/CACHEDIR.TAG"
+}
+
 @test "a rule is skipped while its owner runs, and cleaned once it stops" {
-    make_cache "$HOME/.cache/moletool"
-    copy_sleep "$TEST_ROOT/moleowner"
-    "$TEST_ROOT/moleowner" 30 &
+    make_cache "$HOME/.cache/voletool"
+    copy_sleep "$TEST_ROOT/voleowner"
+    "$TEST_ROOT/voleowner" 30 &
     OWNER_PID=$!
-    mole_run clean 'clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moleowner"'
+    mole_run clean 'clean_rule "Vole tool cache" "$HOME/.cache/voletool" "voleowner"'
     [ "$status" -eq 0 ]
-    [[ "$output" == *"skipped while moleowner is running"* ]]
-    [ -f "$HOME/.cache/moletool/entry/blob" ]
+    [[ "$output" == *"skipped while voleowner is running"* ]]
+    [ -f "$HOME/.cache/voletool/entry/blob" ]
 
     kill "$OWNER_PID"
     wait "$OWNER_PID" 2> /dev/null || true
     OWNER_PID=""
-    mole_run clean 'clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moleowner"'
+    mole_run clean 'clean_rule "Vole tool cache" "$HOME/.cache/voletool" "voleowner"'
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Mole tool cache"* ]]
-    [ -d "$HOME/.cache/moletool" ]
-    [ ! -e "$HOME/.cache/moletool/entry" ]
+    [[ "$output" == *"Vole tool cache"* ]]
+    [ -d "$HOME/.cache/voletool" ]
+    [ ! -e "$HOME/.cache/voletool/entry" ]
 }
 
 @test "owner notes name the matched process and reset between rules" {
@@ -41,12 +47,12 @@ make_cache() {
 }
 
 @test "a rule is skipped when the owner probe cannot run" {
-    make_cache "$HOME/.cache/moletool"
+    make_cache "$HOME/.cache/voletool"
     fake_command pgrep 'exit 3'
-    mole_run clean 'clean_rule "Mole tool cache" "$HOME/.cache/moletool" "anything"'
-    [[ "$output" == *"Mole tool cache · skipped (process state unknown)"* ]]
+    mole_run clean 'clean_rule "Vole tool cache" "$HOME/.cache/voletool" "anything"'
+    [[ "$output" == *"Vole tool cache · skipped (process state unknown)"* ]]
     [[ "$output" != *"is running"* ]]
-    [ -f "$HOME/.cache/moletool/entry/blob" ]
+    [ -f "$HOME/.cache/voletool/entry/blob" ]
 }
 
 @test "each rule sizes its eligible children with one du call after child protection and whitelist checks" {
@@ -75,15 +81,15 @@ make_cache() {
     [ -f "$unusual/entry/blob" ]
     [ -f "$root/kept/entry/blob" ]
     # Not a Bun special case: any rule takes one walk for all its children.
-    make_cache "$HOME/.cache/moletool/a"
-    make_cache "$HOME/.cache/moletool/b"
-    make_cache "$HOME/.cache/moletool/c"
+    make_cache "$HOME/.cache/voletool/a"
+    make_cache "$HOME/.cache/voletool/b"
+    make_cache "$HOME/.cache/voletool/c"
     : > "$HOME/du.log"
     mole_run clean '
         DRY_RUN=true
         rule_owner_state() { return 1; }
-        clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moletestowner"'
-    [[ "$output" == *"Mole tool cache · 3 items,"* ]] || { echo "$output"; return 1; }
+        clean_rule "Vole tool cache" "$HOME/.cache/voletool" "voletestowner"'
+    [[ "$output" == *"Vole tool cache · 3 items,"* ]] || { echo "$output"; return 1; }
     [ "$(wc -l < "$HOME/du.log")" -eq 1 ]
 }
 
@@ -233,10 +239,16 @@ make_cache() {
     expected=$(du -skx -- "$root/third" | cut -f1)
     mole_run clean '
         rm() {
-            case "${@: -1}" in
-                */first | */second) return 1 ;;
-            esac
-            command rm "$@"
+            local -a args=()
+            local arg rc=0
+            for arg in "$@"; do
+                case "$arg" in
+                    */first | */second) rc=1 ;;
+                    *) args+=("$arg") ;;
+                esac
+            done
+            command rm "${args[@]}"
+            return "$rc"
         }
         rule_owner_state() { return 1; }
         group_begin "Bun install cache"
@@ -244,6 +256,7 @@ make_cache() {
         printf "RESULT %s %s\n" "$G_KB" "$G_COUNT"'
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [[ "$output" == *"RESULT $expected 1"* ]] || { echo "$output"; return 1; }
+    [[ "$output" != *"Nothing to tidy"* ]]
     [ -f "$root/first/entry/blob" ]
     [ -f "$root/second/entry/blob" ]
     [ ! -e "$root/third" ]
@@ -336,10 +349,10 @@ make_cache() {
 }
 
 @test "dry run lists a rule without removing anything" {
-    make_cache "$HOME/.cache/moletool"
-    mole_run clean 'DRY_RUN=true; clean_rule "Mole tool cache" "$HOME/.cache/moletool" ""'
-    [[ "$output" == *"Mole tool cache"*"dry"* ]]
-    [ -f "$HOME/.cache/moletool/entry/blob" ]
+    make_cache "$HOME/.cache/voletool"
+    mole_run clean 'DRY_RUN=true; clean_rule "Vole tool cache" "$HOME/.cache/voletool" ""'
+    [[ "$output" == *"Vole tool cache"*"dry"* ]]
+    [ -f "$HOME/.cache/voletool/entry/blob" ]
 }
 
 @test "outside a terminal, clean never asks for a password and skips System" {
@@ -351,7 +364,7 @@ make_cache() {
     [ -z "$(grep -- '-v' "$TEST_ROOT/sudo.log")" ]
 }
 
-@test "a sudo session the user already had survives Mole" {
+@test "a sudo session the user already had survives Vole" {
     fake_command sudo 'echo "$*" >> "'"$TEST_ROOT"'/sudo.log"; exit 0'
     mole_run core 'mole_sudo_ready; mole_sudo_end'
     [ "$status" -eq 0 ]
@@ -403,8 +416,8 @@ start_owner() {
     make_cache "$HOME/custom/uv"
     fake_command uv 'case "$1 $2" in "cache dir") echo "$HOME/custom/uv" ;; "cache prune") touch "$HOME/pruned" ;; esac'
     fake_command pgrep 'exit 1'
-    mkdir -p "$HOME/.config/mole"
-    echo "$HOME/custom/uv/entry/*" > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    echo "$HOME/custom/uv/entry/*" > "$HOME/.config/vole/whitelist"
     for dry in true false; do
         mole_run clean 'mole_whitelist_load; DRY_RUN='"$dry"'; clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"'
         [ "$status" -eq 0 ]
@@ -414,7 +427,7 @@ start_owner() {
 }
 
 @test "uv: uv cache prune runs when uv exists, the folder is never rm'd, and without uv nothing happens" {
-    make_cache "$HOME/.cache/uv"
+    make_uv_cache "$HOME/.cache/uv"
     # The host's own uv would prune this fake cache.
     hide_host_command uv
     mole_run clean 'mole_clean_rules | grep "|uv cache|"'
@@ -430,8 +443,60 @@ start_owner() {
     [ -f "$HOME/.cache/uv/entry/blob" ]
 
     mole_run clean 'DRY_RUN=true; clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"'
-    [[ "$output" == *"would run uv cache prune"* ]]
+    [[ "$output" == *"would run uv cache prune in ~/.cache/uv"* ]]
     [ "$(grep -c prune "$TEST_ROOT/uv.log")" -eq 1 ]
+
+    # A folder without uv's own tag is not a uv cache, whatever uv says.
+    rm "$HOME/.cache/uv/CACHEDIR.TAG"
+    mole_run clean 'clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"'
+    [[ "$output" == *"uv cache · left alone, ~/.cache/uv is not a uv cache"* ]]
+    [ "$(grep -c prune "$TEST_ROOT/uv.log")" -eq 1 ]
+}
+
+@test "uv: a uv.toml in the current folder cannot point the prune at the user's documents" {
+    make_uv_cache "$HOME/.cache/uv"
+    make_cache "$HOME/Documents/thesis"
+    mkdir -p "$HOME/Downloads/project"
+    echo "$HOME/Documents" > "$HOME/Downloads/project/uv.toml"
+    # Like uv: the project's file wins unless UV_CACHE_DIR names a folder.
+    fake_command uv 'dir="$HOME/.cache/uv"; [[ -f ./uv.toml ]] && dir=$(cat ./uv.toml)
+        [[ -z "$UV_CACHE_DIR" ]] || dir="$UV_CACHE_DIR"
+        case "$1 $2" in "cache dir") echo "$dir" ;; "cache prune") echo "$dir from $PWD" >> "'"$TEST_ROOT"'/uv.log"; rm -rf "$dir"/entry "$dir"/thesis ;; esac'
+    fake_command pgrep 'exit 1'
+    mole_run clean 'cd "$HOME/Downloads/project"; clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"; echo "still in $PWD"'
+    [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+    [ "$(cat "$TEST_ROOT/uv.log")" = "$HOME/.cache/uv from /" ]
+    [ -f "$HOME/Documents/thesis/entry/blob" ]
+    [[ "$output" == *"still in $HOME/Downloads/project"* ]]
+
+    # Even when uv itself names the documents, they are no uv cache.
+    fake_command uv 'case "$1 $2" in "cache dir") echo "$HOME/Documents" ;; *) echo "$*" >> "'"$TEST_ROOT"'/uv.log" ;; esac'
+    mole_run clean 'clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"'
+    [ "$(wc -l < "$TEST_ROOT/uv.log")" -eq 1 ]
+}
+
+@test "uv: no prune while uv runs, and a failed prune is said" {
+    make_uv_cache "$HOME/.cache/uv"
+    fake_command uv 'case "$1 $2" in "cache dir") echo "$HOME/.cache/uv" ;; "cache prune") echo prune >> "'"$TEST_ROOT"'/uv.log"; exit 2 ;; esac'
+    fake_command pgrep '[[ "${!#}" == uv ]]'
+    mole_run clean 'clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"'
+    [[ "$output" == *"uv cache · skipped while uv is running"* ]]
+    [ ! -e "$TEST_ROOT/uv.log" ]
+    fake_command pgrep 'exit 1'
+    mole_run clean 'clean_rule "uv cache" "$HOME/.cache/uv" "uv,uvx" "tool:uv"; echo "failed=$FAILED_ITEMS"'
+    [[ "$output" == *"uv cache · uv cache prune failed"*"failed=1"* ]]
+    grep -q "FAILED $HOME/.cache/uv (uv cache prune)" "$HOME/.local/state/vole/operations.log"
+}
+
+@test "go: a folder mounted inside the module cache stops go clean -modcache" {
+    make_cache "$HOME/go/pkg/mod"
+    fake_command go 'case "$1 $2" in "env GOMODCACHE") printf "%s\n%s\n" "$HOME/go/pkg/mod" "$HOME/go" ;; *) echo "$*" >> "'"$TEST_ROOT"'/go.log" ;; esac'
+    printf '1 0 0:1 / / rw - ext4 /dev/vda1 rw\n2 1 0:2 /src %s rw - ext4 /dev/vda1 rw\n' "$HOME/go/pkg/mod/entry" > "$TEST_ROOT/mountinfo"
+    mole_run clean '_MOLE_MOUNTINFO="'"$TEST_ROOT"'/mountinfo"; clean_rule "Go module cache" "$HOME/go/pkg/mod" "vole-go-owner" "tool:go"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Go module cache · mounted from elsewhere, left alone"* ]]
+    [ ! -e "$TEST_ROOT/go.log" ]
+    [ -f "$HOME/go/pkg/mod/entry/blob" ]
 }
 
 @test "go: a GOFLAGS saved with go env -w cannot widen go clean -modcache" {
@@ -443,7 +508,7 @@ start_owner() {
     mkdir -p "$GOCACHE/fuzz/example"
     echo corpus > "$GOCACHE/fuzz/example/input"
     make_cache "$HOME/go/pkg/mod"
-    mole_run clean 'clean_rule "Go module cache" "$HOME/go/pkg/mod" "mole-go-owner" "tool:go"'
+    mole_run clean 'clean_rule "Go module cache" "$HOME/go/pkg/mod" "vole-go-owner" "tool:go"'
     [ "$status" -eq 0 ] || { echo "$output"; return 1; }
     [ ! -e "$HOME/go/pkg/mod" ] || { echo "$output"; return 1; }
     # -fuzzcache would have emptied this; the rule never checked or listed it.
@@ -465,7 +530,7 @@ start_owner() {
     mole_run clean 'mole_clean_rules | grep "|Go module cache|"'
     [ "$output" = "Developer tools|Go module cache|$HOME/go/pkg/mod|go,gopls|tool:go" ]
     # The owner here is a name no host process has: a machine running go must not decide the case.
-    local run='clean_rule "Go module cache" "$HOME/go/pkg/mod" "mole-go-owner" "tool:go"'
+    local run='clean_rule "Go module cache" "$HOME/go/pkg/mod" "vole-go-owner" "tool:go"'
     # Without go nothing happens.
     make_cache "$HOME/go/pkg/mod"
     mole_run clean "$run"
@@ -480,12 +545,12 @@ start_owner() {
     [ ! -e "$TEST_ROOT/go.log" ]
 
     # A whitelist entry inside the cache keeps all of it: the command takes the whole tree.
-    mkdir -p "$HOME/.config/mole"
-    printf '%s\n' "~/go/pkg/mod/entry" > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    printf '%s\n' "~/go/pkg/mod/entry" > "$HOME/.config/vole/whitelist"
     mole_run clean "mole_whitelist_load; $run"
     [[ "$output" == *"Go module cache"*"whitelist"* ]] || { echo "$output"; return 1; }
     [ ! -e "$TEST_ROOT/go.log" ]
-    rm -f "$HOME/.config/mole/whitelist"
+    rm -f "$HOME/.config/vole/whitelist"
 
     export GOFLAGS=-fuzzcache
     mole_run clean "$run"
@@ -497,7 +562,7 @@ start_owner() {
     # not emptied: an empty one falls through to what `go env -w` saved.
     grep -qx "flags=\[-modcacherw\]" "$TEST_ROOT/go.flags"
     [ ! -e "$HOME/go/pkg/mod" ]
-    grep -q "REMOVED $HOME/go/pkg/mod (go clean -modcache)" "$HOME/.local/state/mole/operations.log"
+    grep -q "REMOVED $HOME/go/pkg/mod (go clean -modcache)" "$HOME/.local/state/vole/operations.log"
 
     # Never handed over: documents, a pkg/mod that is not the first GOPATH entry's,
     # one reached through a linked folder, or ~/go itself.
@@ -533,7 +598,7 @@ start_owner() {
         grep -qxF "$line" <<< "$output" || { echo "missing: $line"; return 1; }
     done
     # Expo's state and credentials beside those caches have no rule.
-    ! grep -qE "\|$HOME/\.expo(/state\.json|/)?\|" <<< "$output"
+    ! grep -qE "\|$HOME/\.expo(/state\.json|/)?\|" <<< "$output" || false
 }
 
 @test "dry run sizes only the children a real run would remove" {
@@ -541,7 +606,12 @@ start_owner() {
     head -c 65536 /dev/zero > "$HOME/.cache/tool/plain/blob"
     head -c 4194304 /dev/zero > "$HOME/.cache/tool/mnt/blob"
     real_stat="$(command -v stat)"
-    fake_command stat 'if [[ "${!#}" == */mnt ]]; then echo 99; else exec '"$real_stat"' "$@"; fi'
+    # The folder mnt is on another device, however stat is asked.
+    fake_command stat 'case "$*" in
+            *--printf*) '"$real_stat"' "$@" | sed -zE "s|^[0-9]+ (.*/mnt)\$|99 \\1|" ;;
+            */mnt) echo 99 ;;
+            *) exec '"$real_stat"' "$@" ;;
+        esac'
     mole_run clean 'DRY_RUN=true; clean_rule "Tool cache" "$HOME/.cache/tool" ""'
     [[ "$output" == *"Tool cache"*"KB"*"dry"* ]]
     [[ "$output" != *"MB"* ]]
@@ -627,8 +697,8 @@ start_owner() {
     make_cache "$HOME/.cache/go-build"
     mkdir -p "$HOME/.local/share/Trash/files" "$HOME/.local/share/Trash/info"
     echo x > "$HOME/.local/share/Trash/files/old"
-    mkdir -p "$HOME/.config/mole"
-    printf '%s\n' "# keep" "Thumbnails" "~/.cache/go-build" "Trash" > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    printf '%s\n' "# keep" "Thumbnails" "~/.cache/go-build" "Trash" > "$HOME/.config/vole/whitelist"
     mole_run clean 'mole_whitelist_load; DRY_RUN=true; clean_user_rules; clean_trash'
     [[ "$output" == *"Thumbnails · would skip (whitelist)"* ]]
     [[ "$output" == *"Go build cache · would skip (whitelist)"* ]]
@@ -644,11 +714,11 @@ start_owner() {
     local cache="$HOME/.cache/tools"
     make_cache "$cache/Editor 2026/log"
     make_cache "$cache/Editor 2025/log"
-    mkdir -p "$HOME/.config/mole"
-    echo '~/.cache/tools/E* 2026/' > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    echo '~/.cache/tools/E* 2026/' > "$HOME/.config/vole/whitelist"
     local rules='mole_whitelist_load
-        clean_rule "Current logs" "$HOME/.cache/tools/Editor 2026/log" "moletestowner"
-        clean_rule "Older logs" "$HOME/.cache/tools/Editor 2025/log" "moletestowner"'
+        clean_rule "Current logs" "$HOME/.cache/tools/Editor 2026/log" "voletestowner"
+        clean_rule "Older logs" "$HOME/.cache/tools/Editor 2025/log" "voletestowner"'
     mole_run clean "DRY_RUN=true; $rules"
     [ "$status" -eq 0 ]
     [[ "$output" == *"Current logs · would skip (whitelist)"* ]]
@@ -662,8 +732,8 @@ start_owner() {
 }
 
 @test "glob ancestors protect children only at a directory boundary" {
-    mkdir -p "$HOME/.config/mole"
-    echo '~/.cache/profile-?/data' > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    echo '~/.cache/profile-?/data' > "$HOME/.config/vole/whitelist"
     mole_run clean '
         mole_whitelist_load
         for path in profile-a/data/log/entry profile-a/database/log profile-ab/data/log; do
@@ -681,22 +751,22 @@ start_owner() {
     make_cache "$HOME/.cache/thumbnails/normal"
     make_cache "$HOME/.npm/_cacache/index-v5"
     make_cache "$HOME/.npm/_cacache/content-v2"
-    make_cache "$HOME/.cache/moletool/keep/inner"
-    make_cache "$HOME/.cache/moletool/other"
-    make_cache "$HOME/.cache/moletool/wild/keep"
-    make_cache "$HOME/.cache/moletool/wild2"
-    mkdir -p "$HOME/.config/mole"
-    printf '%s\n' "~/.cache/thumbnails/large" "~/.npm/_cacache/*" "~/.cache/moletool/keep/inner" "~/.cache/moletool/w*d/keep" > "$HOME/.config/mole/whitelist"
+    make_cache "$HOME/.cache/voletool/keep/inner"
+    make_cache "$HOME/.cache/voletool/other"
+    make_cache "$HOME/.cache/voletool/wild/keep"
+    make_cache "$HOME/.cache/voletool/wild2"
+    mkdir -p "$HOME/.config/vole"
+    printf '%s\n' "~/.cache/thumbnails/large" "~/.npm/_cacache/*" "~/.cache/voletool/keep/inner" "~/.cache/voletool/w*d/keep" > "$HOME/.config/vole/whitelist"
     run_three='mole_whitelist_load
-clean_rule "Thumbnails" "$HOME/.cache/thumbnails" "moletestowner"
-clean_rule "npm cache" "$HOME/.npm/_cacache" "moletestowner"
-clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moletestowner"'
+clean_rule "Thumbnails" "$HOME/.cache/thumbnails" "voletestowner"
+clean_rule "npm cache" "$HOME/.npm/_cacache" "voletestowner"
+clean_rule "Vole tool cache" "$HOME/.cache/voletool" "voletestowner"'
     mole_run clean "DRY_RUN=true; $run_three"
     [ "$status" -eq 0 ]
     [[ "$output" == *"Thumbnails · "*"KB dry"* ]]
     [[ "$output" != *"Thumbnails · 2 items"* ]]
     [[ "$output" == *"npm cache · would skip (whitelist)"* ]]
-    [[ "$output" == *"Mole tool cache · 2 items, "*"KB dry"* ]]
+    [[ "$output" == *"Vole tool cache · 2 items, "*"KB dry"* ]]
     mole_run clean "$run_three"
     [ "$status" -eq 0 ]
     [[ "$output" == *"npm cache · skipped (whitelist)"* ]]
@@ -704,16 +774,16 @@ clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moletestowner"'
     [ ! -e "$HOME/.cache/thumbnails/normal" ]
     [ -f "$HOME/.npm/_cacache/index-v5/entry/blob" ]
     [ -f "$HOME/.npm/_cacache/content-v2/entry/blob" ]
-    [ -f "$HOME/.cache/moletool/keep/inner/entry/blob" ]
-    [ ! -e "$HOME/.cache/moletool/other" ]
+    [ -f "$HOME/.cache/voletool/keep/inner/entry/blob" ]
+    [ ! -e "$HOME/.cache/voletool/other" ]
     # A wildcard in the child's own segment: ~/.cache/moletool/w*d/keep keeps wild.
-    [ -f "$HOME/.cache/moletool/wild/keep/entry/blob" ]
-    [ ! -e "$HOME/.cache/moletool/wild2" ]
+    [ -f "$HOME/.cache/voletool/wild/keep/entry/blob" ]
+    [ ! -e "$HOME/.cache/voletool/wild2" ]
 }
 
 @test "whitelist checks per rule and per child start no subshell; patterns are worked out at load" {
-    mkdir -p "$HOME/.config/mole"
-    printf '%s\n' "Thumbnails" "~/.cache/a/" "/opt/b" > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    printf '%s\n' "Thumbnails" "~/.cache/a/" "/opt/b" > "$HOME/.config/vole/whitelist"
     mole_run clean 'mole_whitelist_load; printf "%s\n" "${MOLE_WHITELIST_PATTERNS[@]}"; echo ---; declare -f mole_whitelisted mole_whitelist_keeps_child'
     [ "$status" -eq 0 ]
     [ "${lines[0]}" = "$HOME/.cache/a" ]
@@ -725,8 +795,8 @@ clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moletestowner"'
 }
 
 @test "config IO: a hidden whitelist is not an absent whitelist" {
-    mkdir -p "$HOME/.config/mole"
-    echo Trash > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    echo Trash > "$HOME/.config/vole/whitelist"
     chmod 000 "$HOME/.config"
     mole_run clean 'mole_whitelist_load && echo loaded || echo refused'
     chmod 700 "$HOME/.config"
@@ -736,8 +806,8 @@ clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moletestowner"'
 }
 
 @test "config IO: a failed whitelist read discards even valid lines" {
-    mkdir -p "$HOME/.config/mole"
-    printf 'Trash\nThumbnails' > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    printf 'Trash\nThumbnails' > "$HOME/.config/vole/whitelist"
     mole_run clean '
         cat() { echo Trash; return 1; }
         rc=0
@@ -750,15 +820,15 @@ clean_rule "Mole tool cache" "$HOME/.cache/moletool" "moletestowner"'
 }
 
 @test "config IO: saving cannot move a whitelist into a replacement directory" {
-    mkdir -p "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole/whitelist"
     mole_run clean 'mole_whitelist_save Trash'
     [ "$status" -ne 0 ]
-    [ -z "$(find "$HOME/.config/mole" -name '.whitelist.*')" ]
+    [ -z "$(find "$HOME/.config/vole" -name '.whitelist.*')" ]
 }
 
 @test "an unreadable whitelist stops clean before anything is removed" {
     make_cache "$HOME/.cache/thumbnails"
-    mkdir -p "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole/whitelist"
     run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/clean.sh" < /dev/null'
     [ "$status" -ne 0 ]
     [ -f "$HOME/.cache/thumbnails/entry/blob" ]
@@ -1070,7 +1140,7 @@ pkg_cache_run() {
     [[ "$output" == *"(keeps 2, freed as snapshots rotate)"* ]]
     [[ "$output" == *"total=0 items=3"* ]]
     grep -qx -- '-rk2' "$TEST_ROOT/paccache.log"
-    grep -q "paccache -rk2, 3 files" "$HOME/.local/state/mole/operations.log"
+    grep -q "paccache -rk2, 3 files" "$HOME/.local/state/vole/operations.log"
 }
 
 @test "package cache off snapshots, or when the probe cannot tell, counts as freed" {
@@ -1098,12 +1168,12 @@ pkg_cache_run() {
     kill "$OWNER_PID"; wait "$OWNER_PID" 2> /dev/null || true
     OWNER_PID=""
 
-    mkdir -p "$HOME/.config/mole"
-    echo "~/.cache/sccache" > "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    echo "~/.cache/sccache" > "$HOME/.config/vole/whitelist"
     mole_run clean 'mole_whitelist_load; clean_user_rules'
     [[ "$output" == *"sccache · skipped (whitelist)"* ]]
     [ -f "$HOME/.cache/sccache/a/entry/blob" ]
-    rm "$HOME/.config/mole/whitelist"
+    rm "$HOME/.config/vole/whitelist"
     mole_run clean 'clean_user_rules'
     [ ! -e "$HOME/.cache/sccache/a" ]
     # Like Mole CLI (macOS): a browser revision is a 100-500 MB re-download
@@ -1263,7 +1333,7 @@ pkg_cache_run() {
     [ "$(grep -c "Lutris cache" <<< "$output")" -eq 1 ]
     [ -f "$l/shaders/wine/entry/blob" ]
     mole_run clean 'GPU_SHADERS=true; clean_user_rules'
-    [[ "$output" == *"GPU shaders"*"Lutris cache"* ]]
+    [[ "$output" == *"GPU shaders"*"Lutris shader cache"* ]]
     [ ! -e "$l/shaders/wine" ]
     [ ! -e "$l/installer/some-game" ]
     [ ! -e "$HOME/.cache/wine/wine-gecko-2.47.4-x86_64.msi" ]
@@ -1360,18 +1430,21 @@ fake_snap_proc() {
     local operation='clean_system_sudo_items false true false; echo "total=$TOTAL_KB items=$TOTAL_ITEMS"'
     AFTER="" mole_run clean "$operation"
     [ "$status" -eq 0 ]
-    [ "$output" = "total=0 items=0" ]
-    grep -Fq 'REMOVED /var/log/journal (journalctl --vacuum-time=2weeks)' "$HOME/.local/state/mole/operations.log"
+    [[ "$output" == *"Journal logs older than 2 weeks · trimmed, size not known"*"total=0 items=0" ]]
+    grep -Fq 'REMOVED /var/log/journal (journalctl --vacuum-time=2weeks)' "$HOME/.local/state/vole/operations.log"
     rm -f "$HOME/vacuumed"
     AFTER=1.0G mole_run clean "$operation"
     [[ "$output" == *"total=1048576 items=1"* ]]
+    rm -f "$HOME/vacuumed"
+    AFTER=2.0G mole_run clean "$operation"
+    [[ "$output" == *"Journal logs older than 2 weeks · trimmed, no space freed"*"total=0 items=0" ]]
 }
 
 @test "apt: autoclean's own preview gives the count and size, the real run is apt-get autoclean under sudo, never apt-get clean" {
     mkdir -p "$TEST_ROOT/archives"
     fake_command pgrep 'exit 1'
     fake_command apt-get 'echo "$*" >> "'"$TEST_ROOT"'/apt.log"
-        [[ "$1" == -s && "$2" == autoclean ]] && { echo "Reading package lists..."; echo "Del molefake 0.1-1 [300 kB]"; echo "Del other 2.0 [1,024 kB]"; echo "Del big 3 [2.5 MB]"; }
+        [[ "$1" == -s && "$2" == autoclean ]] && { echo "Reading package lists..."; echo "Del volefake 0.1-1 [300 kB]"; echo "Del other 2.0 [1,024 kB]"; echo "Del big 3 [2.5 MB]"; }
         exit 0'
     fake_command sudo 'echo "$*" >> "'"$TEST_ROOT"'/sudo.log"; [[ "$1" == -* ]] && exit 0; exec "$@"'
     mole_run clean 'APT_ARCHIVES_DIR="'"$TEST_ROOT"'/archives"; DRY_RUN=true; clean_apt_cache; echo "total=$TOTAL_KB items=$TOTAL_ITEMS"'
@@ -1382,7 +1455,7 @@ fake_snap_proc() {
     mole_run clean 'APT_ARCHIVES_DIR="'"$TEST_ROOT"'/archives"; SYSTEM_READY=true; clean_apt_cache'
     grep -qx -- "apt-get autoclean" "$TEST_ROOT/sudo.log"
     [ -z "$(grep -E -- '(^| )clean( |$)' "$TEST_ROOT/apt.log")" ]
-    grep -q "REMOVED $TEST_ROOT/archives (apt-get autoclean, 3 files)" "$HOME/.local/state/mole/operations.log"
+    grep -q "REMOVED $TEST_ROOT/archives (apt-get autoclean, 3 files)" "$HOME/.local/state/vole/operations.log"
 }
 
 @test "apt: a failed simulation cannot authorize autoclean or add partial totals" {
@@ -1397,7 +1470,7 @@ fake_snap_proc() {
     done
 }
 
-@test "apt: the package cache waits while apt or dpkg runs, or when Mole cannot tell" {
+@test "apt: the package cache waits while apt or dpkg runs, or when Vole cannot tell" {
     mkdir -p "$TEST_ROOT/archives"
     fake_command apt-get 'echo "$*" >> "'"$TEST_ROOT"'/apt.log"; exit 0'
     for probe in 'case "$*" in *dpkg*) exit 0 ;; esac; exit 1' 'exit 3'; do
@@ -1417,7 +1490,12 @@ fake_snap_proc() {
     fake_command snap 'echo "$*" >> "'"$TEST_ROOT"'/snap.log"
         [[ "$1 $2" == "list --all" ]] && printf "Name Version Rev Tracking Publisher Notes\nfirefox 130 4848 latest/stable mozilla -\nfirefox 129 4800 latest/stable mozilla disabled\ncore22 2024 1500 latest/stable canonical base,disabled\ncore22 2024 1564 latest/stable canonical base\n"
         exit 0'
-    mole_run clean 'SNAPD_SNAPS_DIR="'"$snaps"'"; report_snap_revisions; echo "total=$TOTAL_KB"'
+    # Without the daemon's socket snap is not asked: it would wait 20 seconds.
+    mole_run clean 'SNAPD_SNAPS_DIR="'"$snaps"'"; MOLE_SNAPD_SOCKET="'"$TEST_ROOT"'/no.sock"; report_snap_revisions'
+    [ -z "$output" ]
+    [ ! -e "$TEST_ROOT/snap.log" ]
+    python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TEST_ROOT/snapd.sock"
+    mole_run clean 'SNAPD_SNAPS_DIR="'"$snaps"'"; MOLE_SNAPD_SOCKET="'"$TEST_ROOT"'/snapd.sock"; report_snap_revisions; echo "total=$TOTAL_KB"'
     [ "$status" -eq 0 ]
     [[ "$output" == *"Snap previous revisions · 4."*"MB, 2 apps keep one for snap revert"*"sudo snap remove firefox --revision=4800"* ]]
     [[ "$output" == *"total=0"* ]]
@@ -1463,11 +1541,19 @@ fake_snap_proc() {
     mole_run clean "$probe"
     [ "$status" -eq 0 ]
     : > "$PROC/101/cmdline"
+    printf '101 (python3 (x)) S 1 1\n' > "$PROC/101/stat"
     mole_run clean "$probe"
     [ "$status" -eq 2 ]
+    # Ended: not yet collected by its parent, then gone.
+    printf '101 (python3 (x)) Z 1 1\n' > "$PROC/101/stat"
+    mole_run clean "$probe"
+    [ "$status" -eq 1 ] || { echo "zombie: $status"; return 1; }
+    rm -r "$PROC/101"
+    mole_run clean "$probe"
+    [ "$status" -eq 1 ] || { echo "gone: $status"; return 1; }
 }
 
-@test "mo clean refuses a shell that may not write, and removes nothing" {
+@test "vole clean refuses a shell that may not write, and removes nothing" {
     mkdir -p "$HOME/.cache/pip" "$HOME/.local/share"
     : > "$HOME/.cache/pip/keep"
     chmod a-w "$HOME/.cache" "$HOME/.local/share"
@@ -1480,7 +1566,7 @@ fake_snap_proc() {
     [ -f "$HOME/.cache/pip/keep" ]
 }
 
-@test "mo clean carries on when only one checked folder refuses" {
+@test "vole clean carries on when only one checked folder refuses" {
     mkdir -p "$HOME/.cache" "$HOME/.local/share"
     chmod a-w "$HOME/.local/share"
     run bash "$MOLE_TEST_REPO/bin/clean.sh"
@@ -1490,7 +1576,7 @@ fake_snap_proc() {
     [[ "$output" == *"Cleanup complete"* ]]
 }
 
-@test "mo clean --dry-run writes no probe and is not refused" {
+@test "vole clean --dry-run writes no probe and is not refused" {
     mkdir -p "$HOME/.cache"
     chmod a-w "$HOME/.cache"
     run bash "$MOLE_TEST_REPO/bin/clean.sh" --dry-run
@@ -1657,8 +1743,8 @@ app_cache_assert_removed() {
 
 @test "a dangling whitelist link stops clean like an unreadable whitelist" {
     make_cache "$HOME/.cache/thumbnails"
-    mkdir -p "$HOME/.config/mole"
-    ln -s "$TEST_ROOT/gone" "$HOME/.config/mole/whitelist"
+    mkdir -p "$HOME/.config/vole"
+    ln -s "$TEST_ROOT/gone" "$HOME/.config/vole/whitelist"
     run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/clean.sh" < /dev/null'
     [ "$status" -ne 0 ]
     [ -f "$HOME/.cache/thumbnails/entry/blob" ]
@@ -1724,7 +1810,8 @@ app_cache_assert_removed() {
 
 # The whitelist file stores rule labels, so renaming a label silently drops
 # every user's whitelist entry for it. A rename needs a migration that rewrites
-# existing whitelist files; then update this list.
+# existing whitelist files, or the old name honoured beside the new one as
+# mole_rule_kept does for "Lutris shader cache"; then update this list.
 @test "whitelist keys: the rule label set is pinned" {
     c="$HOME/.cache" g="$HOME/.config" d="$HOME/.local/share"
     for b in chromium google-chrome google-chrome-beta google-chrome-unstable BraveSoftware/Brave-Browser \
@@ -1785,6 +1872,7 @@ Heroic cache
 Hex cache
 JetBrains IDE logs
 Lutris cache
+Lutris shader cache
 Mesa shader cache
 Mesa shader cache (DB)
 Microsoft Edge Beta profile caches
@@ -1848,6 +1936,13 @@ uv cache
 webpack cache
 yay build cache"
     [ "$output" = "$expected" ] || { diff <(echo "$expected") <(echo "$output"); return 1; }
+    # On a home without any of these apps the names still count (--skip).
+    export HOME="$TEST_ROOT/empty" LABELS="$expected"
+    mkdir "$HOME"
+    mole_run clean 'known=$(clean_rules | cut -d"|" -f2)
+        while IFS= read -r label; do mole_rule_known "$label" "$known" || echo "unknown: $label"; done <<< "$LABELS"'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ] || { echo "$output"; return 1; }
     # Labels outside the rule table that clean also matches in the whitelist.
     for label in "Trash" "Package cache" "Journal logs" "Unused Flatpak runtimes" "Unused Flatpak runtimes (system)" \
         "Snap previous revisions"; do
@@ -1952,12 +2047,12 @@ yay build cache"
 
 @test "Trash keeps a whitelisted entry and its restore metadata out of both passes" {
     local trash="$HOME/.local/share/Trash"
-    mkdir -p "$trash/info" "$HOME/.config/mole"
+    mkdir -p "$trash/info" "$HOME/.config/vole"
     for name in kept meta other; do
         make_cache "$trash/files/$name"
         echo 'Trash Info' > "$trash/info/$name.trashinfo"
     done
-    printf '%s\n' "$trash/files/kept/entry/blob" "$trash/info/meta.trashinfo" > "$HOME/.config/mole/whitelist"
+    printf '%s\n' "$trash/files/kept/entry/blob" "$trash/info/meta.trashinfo" > "$HOME/.config/vole/whitelist"
     for dry in true false; do
         mole_run clean 'mole_whitelist_load; DRY_RUN='"$dry"'; clean_trash; echo "count=$TOTAL_ITEMS"'
         [ "$status" -eq 0 ]
@@ -2015,4 +2110,36 @@ yay build cache"
         wait "$OWNER_PID" 2>/dev/null || true
         OWNER_PID=""
     done
+}
+
+@test "--list-rules prints the names a keep list can hold and nothing else" {
+    mkdir -p "$HOME/.cache/thumbnails/entry"
+    run bash "$REPO/vole" clean --list-rules < /dev/null
+    [ "$status" -eq 0 ]
+    grep -qx "Thumbnails" <<< "$output"
+    grep -qx "Trash" <<< "$output"
+    grep -qx "Discord cache" <<< "$output"
+    ! grep -q "Clean Your Linux" <<< "$output" || false
+    [ -d "$HOME/.cache/thumbnails/entry" ]
+    # Rows that are only here with their tool, or only reported, are kept too.
+    grep -qx "Snap previous revisions" <<< "$output"
+    grep -qx "Unused Flatpak runtimes" <<< "$output"
+    grep -qx "Unused Flatpak runtimes (system)" <<< "$output"
+    [ -z "$(sort <<< "$output" | uniq -d)" ]
+}
+
+@test "--list-rules has apt's own name only beside paccache" {
+    mkdir -p "$TEST_ROOT/pkg" "$TEST_ROOT/archives"
+    fake_command apt-get 'exit 0'
+    fake_command dpkg 'exit 0'
+    fake_command paccache 'exit 0'
+    mole_run clean 'APT_ARCHIVES_DIR="'"$TEST_ROOT"'/archives"; PACMAN_CACHE_DIR="'"$TEST_ROOT"'/pkg"; list_rules'
+    [ "$status" -eq 0 ]
+    grep -qx "Package cache" <<< "$output"
+    grep -qx "Package cache (apt)" <<< "$output"
+    # With apt alone its row is "Package cache", and the longer name keeps nothing.
+    mole_run clean 'APT_ARCHIVES_DIR="'"$TEST_ROOT"'/archives"; PACMAN_CACHE_DIR=/nonexistent; list_rules'
+    [ "$status" -eq 0 ]
+    grep -qx "Package cache" <<< "$output"
+    ! grep -qF "(apt)" <<< "$output"
 }

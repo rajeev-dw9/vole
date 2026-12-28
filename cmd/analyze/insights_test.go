@@ -207,9 +207,53 @@ func TestMeasureOldDownloads(t *testing.T) {
 		t.Error("expected non-zero size for old files")
 	}
 
-	// Size should be approximately the size of old.txt (16 bytes) but not new.txt.
-	if size > 1024 {
-		t.Errorf("size %d seems too large for a 16-byte file", size)
+	if want := allocatedSize(t, oldFile); size != want {
+		t.Errorf("size = %d, want only old.txt, %d", size, want)
+	}
+}
+
+// A folder's own date does not move when a file further down changes, so the
+// folder counts only when nothing inside it is newer.
+func TestMeasureOldDownloadsLooksInsideFolders(t *testing.T) {
+	dir := t.TempDir()
+	oldTime := time.Now().AddDate(0, 0, -100)
+	for _, name := range []string{"photos", "thesis"} {
+		deep := filepath.Join(dir, name, "deep")
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(deep, "file"), make([]byte, 64<<10), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{filepath.Join(deep, "file"), deep, filepath.Dir(deep)} {
+			if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	measure := func() int64 {
+		t.Helper()
+		size, err := measureOldDownloads(context.Background(), dir, 90)
+		if err != nil {
+			t.Fatalf("measureOldDownloads: %v", err)
+		}
+		return size
+	}
+
+	both := measure()
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(dir, "thesis", "deep", "file"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if one := measure(); one <= 0 || one*2 != both {
+		t.Errorf("size = %d, want only photos, half of %d", one, both)
+	}
+
+	previous := oldFolderEntries
+	oldFolderEntries = 1
+	t.Cleanup(func() { oldFolderEntries = previous })
+	if size := measure(); size != 0 {
+		t.Errorf("size = %d, want 0: a folder too large to look through is not old", size)
 	}
 }
 
@@ -248,7 +292,7 @@ func TestOldDownloadsSkipsAForeignMountChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldTime := time.Now().AddDate(0, 0, -100)
-	for _, path := range []string{local, remote} {
+	for _, path := range []string{filepath.Join(local, "a.bin"), local, remote} {
 		if err := os.Chtimes(path, oldTime, oldTime); err != nil {
 			t.Fatal(err)
 		}

@@ -400,6 +400,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// m.path is an ancestor of every removed path, so this also
 				// covers the current view.
 				m.cancelLiveScan()
+				removedPaths = pathsChangedByTrashing(removedPaths)
 				m.cancelOverviewScans(removedPaths)
 				m.cancelBackgroundCacheWrites(removedPaths)
 				invalidateCacheAncestry(removedPaths)

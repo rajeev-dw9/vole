@@ -1,0 +1,137 @@
+VOLE @VERSION@ (@CODENAME@) FOR LINUX - HOW TO INSTALL
+=============================================
+
+Vole is a system cleaner for Linux desktops: it clears caches, removes apps
+with their leftovers, shows what fills your disk and how the computer is
+doing. It has a window ("Vole" in the app menu) and a terminal command
+(vole).
+
+
+1. PICK ONE FILE
+----------------
+
+Most computers (Intel or AMD processor):
+
+  Ubuntu, Debian, Linux Mint, Pop!_OS, Zorin    vole_@VERSION@_amd64.deb
+  Fedora, Arch, Manjaro, openSUSE, anything else vole-@VERSION@-linux-x86_64.run
+
+ARM computers (Raspberry Pi 4/5 with a 64-bit system, ARM laptops):
+
+  Ubuntu, Debian, Raspberry Pi OS               vole_@VERSION@_arm64.deb
+  anything else                                 vole-@VERSION@-linux-aarch64.run
+
+Not sure which processor? Open a terminal and type:  uname -m
+"x86_64" means Intel/AMD, "aarch64" means ARM.
+
+
+2. INSTALL IT
+-------------
+
+Vole needs a system from 2022 or later: Ubuntu 22.04, Linux Mint 21,
+Debian 12, Fedora 36 or newer (it uses Python 3.10+, GTK 4 and libadwaita).
+On Alpine, first run: apk add bash coreutils findutils procps
+
+Open a terminal in the folder that holds the file (in most file managers:
+right-click an empty spot in the folder, then "Open in Terminal").
+
+The .deb file (Ubuntu, Debian, Mint, Pop!_OS):
+
+    sudo apt install ./vole_@VERSION@_amd64.deb
+
+  If you installed Vole from a .run file before, run  vole remove  first;
+  otherwise that older copy in your home folder keeps starting. It also deletes
+  your Vole settings, so copy the folder ~/.config/vole if you want to keep
+  them.
+
+  Keep the "./" in front of the name. apt asks for your password and fetches
+  the few system packages Vole needs by itself. Vole goes into /opt/vole.
+  (On an ARM computer the file name ends in _arm64.deb.)
+
+The .run file (Fedora, Arch and others; it also works on Ubuntu and Debian):
+
+    bash vole-@VERSION@-linux-x86_64.run
+
+  Do not put sudo in front. It installs into your own home folder
+  (~/.local/share/vole), downloads nothing and asks for no password. Running
+  it again later with a newer file updates Vole. An older file does not replace
+  a newer Vole unless you add --downgrade to the command.
+
+  The window needs GTK 4, libadwaita and PyGObject. Most desktops have them
+  already; if the installer says they are missing, install them once:
+
+    Fedora          sudo dnf install python3-gobject gtk4 libadwaita
+    Arch, Manjaro   sudo pacman -S python-gobject python-cairo gtk4 libadwaita
+    Debian, Ubuntu  sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1
+
+  To install only the terminal command, without the window:
+
+    bash vole-@VERSION@-linux-x86_64.run --no-gui
+
+  (On an ARM computer the file name ends in -aarch64.run.)
+
+
+3. START IT
+-----------
+
+Open your app menu and look for "Vole", or type  vole-gui  in a terminal.
+If the icon does not show up right away, log out and back in once.
+
+START WITH "SCAN". On the Clean page, press Scan: it is a preview that only
+lists what could be cleaned and removes nothing. Look through the list,
+untick anything you want to keep, and only then clean.
+
+What Clean and Build output remove is deleted for good, not moved to the
+Trash; with "Trash" ticked, Clean empties the Trash as well. What you move
+from the Analyze page and the leftover files of apps you remove do go to the
+Trash, where you can restore them.
+
+In a terminal:  vole  opens a menu,  vole clean --dry-run  is the same
+preview, and  vole --help  lists everything. If the terminal says "vole:
+command not found" after the .run installer, log out and back in, or add
+~/.local/bin to your PATH.
+
+Vole runs as you, never as root: do not start it with sudo.
+
+On Fedora, openSUSE and other systems that use RPM packages, the Apps page
+lists Flatpak, Snap and AppImage apps; it does not list RPM packages yet.
+
+
+4. REMOVE IT
+------------
+
+  Installed from the .deb:    sudo apt remove vole
+  Installed from the .run:    vole remove
+
+Vole's own settings and its log of what it changed live in ~/.config/vole,
+~/.cache/vole and ~/.local/state/vole. "vole remove" deletes them too; after
+"apt remove" you can delete those three folders by hand.
+
+
+5. WHAT THIS IS
+---------------
+
+Vole is an UNOFFICIAL fork of Mole CLI (Linux) by tw93 and the Mole
+contributors (https://github.com/tw93/Mole/tree/linux). It is an independent
+project and is NOT affiliated with, sponsored by or endorsed by the Mole
+project. Please do not send Vole questions or bug reports to the Mole project.
+
+Vole is free software under the GNU General Public License, version 3
+(GPL-3.0). It comes with no warranty. The license (LICENSE), what the fork
+changed (NOTICE) and third-party notices are installed with it: in /opt/vole
+for the .deb, in ~/.local/share/vole for the .run. The license entitles you
+to the source code: it is the file vole-@VERSION@-linux-source.tar.gz that goes
+with these installers. If you did not get it, ask whoever gave you these files.
+
+Vole never updates itself and its own code makes no network requests.
+
+
+6. CHECK THE FILES (OPTIONAL)
+-----------------------------
+
+To make sure a file arrived undamaged, put SHA256SUMS in the same folder and
+run:
+
+    sha256sum -c --ignore-missing SHA256SUMS
+
+Each file you have should be reported as "OK". The .run installer also checks
+itself and refuses to install a damaged copy.

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,16 @@ import (
 	"syscall"
 	"time"
 )
+
+// oldDownloadsDays is the age, by modification time, at which something directly
+// in Downloads counts as old.
+const oldDownloadsDays = 90
+
+// oldFolderEntries bounds the look inside one folder that may be old. The
+// desktop app stops at the same number (OLD_ENTRIES in gui/volegui/places.py).
+var oldFolderEntries = 100_000
+
+var errNotOld = errors.New("not old")
 
 // pacmanCachePath is a var so tests can point it away from the host.
 var pacmanCachePath = "/var/cache/pacman/pkg"
@@ -128,7 +140,7 @@ func measureInsightSize(ctx context.Context, path string) (int64, error) {
 
 func measureInsightSizeWithPublication(ctx context.Context, path string, publication *scanPublication) (int64, error) {
 	if isOldDownloadsOverviewPath(path) {
-		return measureOldDownloads(ctx, path, 90)
+		return measureOldDownloads(ctx, path, oldDownloadsDays)
 	}
 
 	return measureOverviewSizeWithPublication(ctx, path, publication)
@@ -140,7 +152,8 @@ func isOldDownloadsOverviewPath(path string) bool {
 }
 
 // measureOldDownloads calculates total size of files in a directory
-// that haven't been modified in the given number of days.
+// that haven't been modified in the given number of days. A folder counts when
+// nothing inside it was modified since either.
 func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, overviewDuTimeout)
 	defer cancel()
@@ -150,6 +163,10 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
 	var seen sync.Map
 
 	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	dirInfo, err := os.Stat(dir)
 	if err != nil {
 		return 0, err
 	}
@@ -185,6 +202,11 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
 				if isForeignMountPath(child) {
 					continue
 				}
+				old, err := untouchedSince(ctx, child, cutoff, dirInfo)
+				failures.record(err)
+				if !old {
+					continue
+				}
 				size, err := getDirectorySizeFromDuWithExcludeAndIgnores(ctx, child, "", nil, overviewDuTimeout)
 				failures.record(err)
 				total += size
@@ -195,4 +217,43 @@ func measureOldDownloads(ctx context.Context, dir string, daysOld int) (int64, e
 	}
 
 	return total, failures.first
+}
+
+// untouchedSince reports whether nothing in dir was modified since cutoff. A
+// folder's own date only says when something directly in it was added or
+// removed, so an old one can hold work of today. What cannot be read, lies on
+// another filesystem than parent or exceeds oldFolderEntries is not old: the
+// app offers these items for the Trash. The error is ctx's only.
+func untouchedSince(ctx context.Context, dir string, cutoff time.Time, parent os.FileInfo) (bool, error) {
+	device, seen := fileDevice(parent), 0
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			return errNotOld
+		}
+		info, err := entry.Info()
+		if err != nil || fileDevice(info) != device || !info.ModTime().Before(cutoff) {
+			return errNotOld
+		}
+		if path != dir {
+			seen++
+		}
+		if seen > oldFolderEntries {
+			return errNotOld
+		}
+		return nil
+	})
+	if errors.Is(err, errNotOld) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func fileDevice(info os.FileInfo) uint64 {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return uint64(stat.Dev)
+	}
+	return 0
 }

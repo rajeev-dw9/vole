@@ -1,20 +1,23 @@
 // Package main: status preferences store.
 //
 // Persisted preferences live in a tiny `key=value` file (one pair per line) at
-// ~/.config/mole/status_prefs. This file replaces the previous single-value
+// $XDG_CONFIG_HOME/vole/status_prefs (~/.config by default). This file replaces the previous single-value
 // implementation, which compared the whole file against one exact string and so
 // could only ever hold a single preference. The map-based store below lets any
 // number of preferences coexist: writing one key preserves all the others.
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/tw93/mole/internal/xdgdir"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,7 +28,22 @@ func getConfigPath() string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "mole", "status_prefs")
+	return filepath.Join(xdgdir.Dir("XDG_CONFIG_HOME", filepath.Join(home, ".config")), "vole", "status_prefs")
+}
+
+// readPrefsFile reads the preferences, falling back to ~/.config, where earlier
+// versions wrote them even with XDG_CONFIG_HOME set. The next save writes them
+// to the current place.
+func readPrefsFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return data, err
+	}
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(home, ".config", "vole", "status_prefs"))
 }
 
 // loadPrefs reads the preferences file into a map. A missing or unreadable file
@@ -38,7 +56,7 @@ func loadPrefs() map[string]string {
 	if path == "" {
 		return prefs
 	}
-	data, err := os.ReadFile(path)
+	data, err := readPrefsFile(path)
 	if err != nil {
 		return prefs
 	}

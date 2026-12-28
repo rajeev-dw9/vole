@@ -77,7 +77,7 @@ func TestCollectNetworkFirstSampleReturnsZeroRateInterfaces(t *testing.T) {
 	t.Cleanup(func() { ioCountersFunc = original })
 
 	c := &Collector{}
-	got := c.collectNetwork(time.Now())
+	got := c.collectNetwork(time.Now)
 	if len(got) != 1 {
 		t.Fatalf("expected first sample to render one interface, got %+v", got)
 	}
@@ -107,7 +107,7 @@ func TestCollectNetworkUsesPrimedCountersForInitialRates(t *testing.T) {
 	t.Cleanup(func() { ioCountersFunc = original })
 
 	c := NewCollector(ProcessWatchOptions{})
-	got := c.collectNetwork(c.lastNetAt.Add(time.Second))
+	got := c.collectNetwork(at(c.lastNetAt.Add(time.Second)))
 	if len(got) != 1 {
 		t.Fatalf("expected one interface, got %+v", got)
 	}
@@ -138,7 +138,7 @@ func TestCollectNetworkClampsCounterReset(t *testing.T) {
 		txHistoryBuf: NewRingBuffer(NetworkHistorySize),
 	}
 
-	got := c.collectNetwork(base.Add(time.Second))
+	got := c.collectNetwork(at(base.Add(time.Second)))
 	if len(got) != 1 {
 		t.Fatalf("expected one interface, got %+v", got)
 	}
@@ -230,7 +230,7 @@ func TestCollectNetworkDefaultTunnel(t *testing.T) {
 			counters[i].BytesSent += mb
 		}
 		now = now.Add(time.Second)
-		got := c.collectNetworkFull(now)
+		got := c.collectNetworkFull(at(now))
 		wantTunnel := route != "en0" && !routeErr
 		found := false
 		for _, n := range got {
@@ -294,7 +294,7 @@ func TestCollectNetworkKeepsIdleDefaultInterface(t *testing.T) {
 
 	// Every interface idle: tie order is unspecified, but the routed one stays.
 	now = now.Add(time.Second)
-	if got := c.collectNetwork(now); len(got) != 3 || !strings.Contains(","+names3(got)+",", ",en0,") {
+	if got := c.collectNetwork(at(now)); len(got) != 3 || !strings.Contains(","+names3(got)+",", ",en0,") {
 		t.Fatalf("idle routed interface dropped: %s", names3(got))
 	}
 	// Three busier interfaces keep their order; the routed one still shows.
@@ -302,7 +302,7 @@ func TestCollectNetworkKeepsIdleDefaultInterface(t *testing.T) {
 		counters[i].BytesRecv += uint64(3-i) * mb
 	}
 	now = now.Add(time.Second)
-	if got := names3(c.collectNetwork(now)); got != "en4,en5,en0" {
+	if got := names3(c.collectNetwork(at(now))); got != "en4,en5,en0" {
 		t.Fatalf("busy interfaces pushed out the routed one: %s", got)
 	}
 }
@@ -348,7 +348,7 @@ func TestCollectNetworkMarksRoutedInterface(t *testing.T) {
 		lastNetIPAt:         now,
 	}
 	c.primeNetworkCounters(now)
-	got := c.collectNetwork(now.Add(time.Second))
+	got := c.collectNetwork(at(now.Add(time.Second)))
 	card := renderNetworkCard(got, NetworkHistory{}, ProxyStatus{}, 40)
 	if line := card.lines[len(card.lines)-1]; line != "198.51.100.7" {
 		t.Fatalf("collected rows lost the routed interface: %+v, IP line %q", got, line)
@@ -359,6 +359,7 @@ func TestIsNoiseInterfaceSkipsContainerAndVMPlumbing(t *testing.T) {
 	for name, want := range map[string]bool{
 		"lo": true, "docker0": true, "veth3a1b2c": true, "br-1f2e3d4c5b6a": true,
 		"virbr0": true, "vnet12": true,
+		"podman0": true, "lxcbr0": true, "lxdbr0": true, "incusbr0": true,
 		"eth0": false, "enp3s0": false, "wlan0": false, "wlp2s0": false, "tailscale0": false, "wg0": false,
 	} {
 		if got := isNoiseInterface(name); got != want {
@@ -389,5 +390,90 @@ func TestParseDefaultRouteInterfacePicksLowestMetricUpRoute(t *testing.T) {
 	}
 	if got := parseDefaultRouteInterface("Iface\tDestination\n"); got != "" {
 		t.Fatalf("parseDefaultRouteInterface(no routes) = %q, want empty", got)
+	}
+}
+
+func TestNetworkTotalsCountStackedInterfacesOnce(t *testing.T) {
+	const mib = 1 << 20
+	origCounters, origRoot := ioCountersFunc, sysRoot
+	t.Cleanup(func() { ioCountersFunc, sysRoot = origCounters, origRoot })
+	for _, tc := range []struct {
+		name  string
+		lower map[string]string // sysfs lower_* links
+		moved map[string]uint64 // MiB received in one second
+		want  float64
+	}{
+		{"bridge on a card", map[string]string{"br0": "eth0"}, map[string]uint64{"eth0": 3, "br0": 3}, 3},
+		{"bond past the three-row cap", map[string]string{"bond0/lower_eth0": "", "bond0/lower_eth1": "", "bond0/lower_eth2": ""},
+			map[string]uint64{"bond0": 6, "eth0": 3, "eth1": 2, "eth2": 1}, 6},
+		{"bridge on a VLAN on a card", map[string]string{"br0": "eth0.5", "eth0.5": "eth0"}, map[string]uint64{"eth0": 4, "eth0.5": 2, "br0": 2}, 4},
+		{"bridge with only hidden members", map[string]string{"br0": "veth1"}, map[string]uint64{"br0": 2, "veth1": 2}, 2},
+		{"separate cards", nil, map[string]uint64{"eth0": 1, "wlan0": 2}, 3},
+		{"VM tap behind a NAT bridge", map[string]string{"virbr0": "tap0", "tap0/master": ""}, map[string]uint64{"eth0": 10, "tap0": 10}, 10},
+		{"VM tap bridged to a card", map[string]string{"br0/lower_eth0": "", "br0/lower_tap0": "", "tap0/master": ""},
+			map[string]uint64{"eth0": 10, "tap0": 10, "br0": 1}, 10},
+		{"VPN tap without a bridge", nil, map[string]uint64{"tap0": 2}, 2},
+		{"routed bridge to a firewall VM", map[string]string{"wan0": "tap0", "tap0/master": ""}, map[string]uint64{"wan0": 5, "tap0": 5}, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{}
+			for upper, lower := range tc.lower {
+				if lower != "" {
+					upper += "/lower_" + lower
+				}
+				files["sys/class/net/"+upper] = ""
+			}
+			sysRoot = writeTree(t, files)
+			seconds := uint64(0)
+			ioCountersFunc = func(bool) ([]gopsutilnet.IOCountersStat, error) {
+				var stats []gopsutilnet.IOCountersStat
+				for name, rate := range tc.moved {
+					stats = append(stats, gopsutilnet.IOCountersStat{Name: name, BytesRecv: seconds * rate * mib})
+				}
+				return stats, nil
+			}
+			base := time.Now()
+			c := &Collector{cachedNetIPs: map[string]string{}, lastNetIPAt: base, defaultNetInterface: "wan0"}
+			c.collectNetwork(at(base))
+			seconds = 1
+			rows := c.collectNetwork(at(base.Add(time.Second)))
+			history := NetworkHistory{RxHistory: c.rxHistoryBuf.Slice(), TxHistory: c.txHistoryBuf.Slice()}
+			if got := history.RxHistory[len(history.RxHistory)-1]; got != tc.want {
+				t.Errorf("total = %v MB/s, want %v (rows %+v)", got, tc.want, rows)
+			}
+			card := renderNetworkCard(rows, history, ProxyStatus{}, 40)
+			if want := formatRate(tc.want); !strings.HasSuffix(card.lines[0], want) {
+				t.Errorf("card line = %q, want %s", card.lines[0], want)
+			}
+		})
+	}
+}
+
+func TestProxyHostNeverShowsCredentials(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://proxy.corp:3128":                  "proxy.corp:3128",
+		"proxy.corp:3128/path":                    "proxy.corp:3128",
+		"http://user:pass@proxy.corp:3128":        "proxy.corp:3128",
+		"http://user:S3cret%@proxy.corp:3128":     "proxy.corp:3128",
+		"http://user:pa#ss@proxy.corp:3128":       "proxy.corp:3128",
+		"http://user:12#ss@proxy.corp:3128":       "proxy.corp:3128",
+		"http://user:1/ss@proxy.corp:3128/x":      "proxy.corp:3128",
+		"http://user:1?ss@proxy.corp:3128":        "proxy.corp:3128",
+		"http://user:p@ss@proxy.corp:3128":        "proxy.corp:3128",
+		"user:p%ss@proxy.corp":                    "proxy.corp",
+		"socks5://user:pw@[::1]:1080":             "[::1]:1080",
+		"http://user:S3cret%40proxy.corp:3128":    "",
+		"http://user:S3cret@":                     "",
+		"http://user:S3cret@proxy corp and a tab": "",
+	} {
+		got := collectProxyFromEnv(func(key string) string {
+			if key == "https_proxy" {
+				return raw
+			}
+			return ""
+		})
+		if !got.Enabled || got.Host != want {
+			t.Errorf("%q: got %+v, want host %q", raw, got, want)
+		}
 	}
 }

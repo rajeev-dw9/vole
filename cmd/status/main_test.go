@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"reflect"
@@ -42,7 +43,7 @@ func TestShouldUseJSONOutput_NonTTYPipe(t *testing.T) {
 }
 
 func TestShouldUseJSONOutput_NonTTYFile(t *testing.T) {
-	tmpFile, err := os.CreateTemp("", "mole-status-stdout-*.txt")
+	tmpFile, err := os.CreateTemp("", "vole-status-stdout-*.txt")
 	if err != nil {
 		t.Fatalf("create temp file: %v", err)
 	}
@@ -88,6 +89,12 @@ func TestValidateFlags(t *testing.T) {
 		*procCPUWindow = oldWindow
 	}()
 
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		*procCPUThreshold = bad
+		if err := validateFlags(); err == nil {
+			t.Fatalf("threshold %v accepted", bad)
+		}
+	}
 	*procCPUThreshold = -1
 	*procCPUWindow = 5 * time.Minute
 	if err := validateFlags(); err == nil {

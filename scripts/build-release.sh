@@ -1,47 +1,43 @@
 #!/bin/bash
-# Build the Mole CLI (Linux) release archives into release/:
-#   mole-<version>-linux-x86_64.tar.gz, mole-<version>-linux-aarch64.tar.gz,
+# Build the Vole release archives into release/:
+#   vole-<version>-linux-x86_64.tar.gz, vole-<version>-linux-aarch64.tar.gz,
 #   SHA256SUMS.txt
-# Each archive holds one top folder with the scripts, lib/ and the three Go
-# helpers built for that architecture. Usage: scripts/build-release.sh [version]
+# Each archive holds one top folder with the scripts, lib/, the desktop app and
+# the three Go helpers built for that architecture, plus install.sh: unpack it
+# and run ./install.sh (nothing is built or downloaded then).
+# Usage: scripts/build-release.sh [version]
+#
+# The file list is scripts/stage.sh, shared with install.sh and with
+# scripts/package-linux.sh, which wraps the same tree as .deb and .run files.
 
 set -euo pipefail
 
 cd "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.."
-version="${1:-$(tr -d '[:space:]' < VERSION)}"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    echo "Not a release version: $version" >&2
-    exit 1
-}
-[[ "$(tr -d '[:space:]' < VERSION)" == "$version" ]] || {
-    echo "VERSION says $(tr -d '[:space:]' < VERSION), asked for $version" >&2
+# shellcheck source=scripts/stage.sh
+source scripts/stage.sh
+
+vole_release "$PWD" || exit 1
+version="${1:-$VOLE_RELEASE_VERSION}"
+[[ "$VOLE_RELEASE_VERSION" == "$version" ]] || {
+    echo "VERSION says $VOLE_RELEASE_VERSION, asked for $version" >&2
     exit 1
 }
 
 out="release"
 rm -rf -- "$out"
 mkdir -p "$out"
+src="$PWD"
 
 for pair in x86_64:amd64 aarch64:arm64; do
     arch="${pair%%:*}"
     goarch="${pair#*:}"
-    name="mole-$version-linux-$arch"
-    stage="$out/stage/$name"
-    mkdir -p "$stage/bin"
-    cp mole mo install.sh VERSION LICENSE README.md appfiles.json "$stage/"
-    cp bin/*.sh "$stage/bin/"
-    cp -R lib "$stage/lib"
-    for tool in trash status analyze; do
-        GOOS=linux GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
-            -o "$stage/bin/$tool-go" "./cmd/$tool"
-    done
-    # Files belong to root:root in the archive; the installer unpacks them
-    # with --no-same-owner, so they end up owned by the installing user.
-    if grep -q 'GNU tar' < <(tar --version 2> /dev/null); then
-        tar --owner=0 --group=0 --numeric-owner -C "$out/stage" -czf "$out/$name.tar.gz" "$name"
-    else
-        COPYFILE_DISABLE=1 tar --no-xattrs --uid 0 --gid 0 -C "$out/stage" -czf "$out/$name.tar.gz" "$name"
-    fi
+    name="vole-$version-linux-$arch"
+    stage="$src/$out/stage/$name"
+    vole_stage_tree "$src" "$stage" gui
+    vole_build_helpers "$src" "$stage" "$goarch"
+    vole_add_go_notices "$src" "$stage/THIRD-PARTY-NOTICES.md" "$goarch"
+    vole_stage_installer "$src" "$stage"
+    vole_pack_archive "$src/$out/stage" "$name" "$src/$out/$name.tar.gz"
 done
 rm -rf -- "$out/stage"
 

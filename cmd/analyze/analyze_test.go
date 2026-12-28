@@ -115,6 +115,7 @@ func installBlockingDuProbe(t *testing.T) string {
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	useDuStub(t, duStub)
+	expireFoldedWalk(t)
 	t.Setenv("MOLE_TEST_DU_STARTED", started)
 	return started
 }
@@ -195,15 +196,7 @@ func TestScanPathConcurrentBasic(t *testing.T) {
 		t.Fatalf("scanPathConcurrent returned error: %v", err)
 	}
 
-	linkInfo, err := os.Lstat(linkPath)
-	if err != nil {
-		t.Fatalf("stat symlink: %v", err)
-	}
-
-	expectedDirSize := int64(len("alpha") + len(strings.Repeat("b", 32)))
-	expectedRootFileSize := int64(len("root-data"))
-	expectedLinkSize := getActualFileSize(linkPath, linkInfo)
-	expectedTotal := expectedDirSize + expectedRootFileSize + expectedLinkSize
+	expectedTotal := allocatedSize(t, fileOne, fileTwo, rootFile, linkPath)
 
 	if result.TotalSize != expectedTotal {
 		t.Fatalf("expected total size %d, got %d", expectedTotal, result.TotalSize)
@@ -310,7 +303,7 @@ func TestPerformScanForJSONCountsTopLevelFiles(t *testing.T) {
 		t.Fatalf("write nested file: %v", err)
 	}
 
-	result := performScanForJSON(root, false)
+	result := performScanForJSON(root, false, scanCacheReuse)
 
 	if result.TotalFiles != 2 {
 		t.Fatalf("expected 2 files in JSON output, got %d", result.TotalFiles)
@@ -517,16 +510,16 @@ func TestUninstallCommandForApp(t *testing.T) {
 		input string
 		want  string
 	}{
-		{name: "simple", input: "Safari.app", want: "mo uninstall Safari"},
-		{name: "space", input: "Google Chrome.app", want: "mo uninstall 'Google Chrome'"},
-		{name: "dollar", input: "My$App.app", want: "mo uninstall 'My$App'"},
-		{name: "command substitution", input: "Unsafe$(printf HACKED).app", want: "mo uninstall 'Unsafe$(printf HACKED)'"},
-		{name: "semicolon", input: "Foo;Bar.app", want: "mo uninstall 'Foo;Bar'"},
-		{name: "backtick", input: "My`App.app", want: "mo uninstall 'My`App'"},
-		{name: "single quote", input: "Bob's App.app", want: `mo uninstall 'Bob'\''s App'`},
-		{name: "leading dash", input: "-Example.app", want: "mo uninstall <App>"},
-		{name: "tab", input: "Tabbed\tApp.app", want: "mo uninstall <App>"},
-		{name: "newline", input: "Split\nApp.app", want: "mo uninstall <App>"},
+		{name: "simple", input: "Safari.app", want: "vole uninstall Safari"},
+		{name: "space", input: "Google Chrome.app", want: "vole uninstall 'Google Chrome'"},
+		{name: "dollar", input: "My$App.app", want: "vole uninstall 'My$App'"},
+		{name: "command substitution", input: "Unsafe$(printf HACKED).app", want: "vole uninstall 'Unsafe$(printf HACKED)'"},
+		{name: "semicolon", input: "Foo;Bar.app", want: "vole uninstall 'Foo;Bar'"},
+		{name: "backtick", input: "My`App.app", want: "vole uninstall 'My`App'"},
+		{name: "single quote", input: "Bob's App.app", want: `vole uninstall 'Bob'\''s App'`},
+		{name: "leading dash", input: "-Example.app", want: "vole uninstall <App>"},
+		{name: "tab", input: "Tabbed\tApp.app", want: "vole uninstall <App>"},
+		{name: "newline", input: "Split\nApp.app", want: "vole uninstall <App>"},
 	}
 
 	for _, tt := range tests {
@@ -548,7 +541,7 @@ func TestViewDeleteConfirmShowsUninstallHintForAppBundle(t *testing.T) {
 	}
 
 	view := m.View().Content
-	if !strings.Contains(view, "mo uninstall Safari") {
+	if !strings.Contains(view, "vole uninstall Safari") {
 		t.Fatalf("expected app-specific uninstall command, got:\n%s", view)
 	}
 	if !strings.Contains(view, "only the bundle moves to Trash") {
@@ -566,7 +559,7 @@ func TestViewDeleteConfirmNoHintForRegularDirectory(t *testing.T) {
 	}
 
 	view := m.View().Content
-	if strings.Contains(view, "mo uninstall") {
+	if strings.Contains(view, "vole uninstall") {
 		t.Fatalf("did not expect uninstall hint for a regular directory, got:\n%s", view)
 	}
 }
@@ -583,7 +576,7 @@ func TestViewDeleteConfirmMultiSelectShowsGenericHint(t *testing.T) {
 	}
 
 	view := m.View().Content
-	if !strings.Contains(view, "mo uninstall <App>") {
+	if !strings.Contains(view, "vole uninstall <App>") {
 		t.Fatalf("expected generic uninstall hint for multi-select containing an app bundle, got:\n%s", view)
 	}
 }
@@ -963,7 +956,7 @@ func TestPruneAnalyzerCacheDirEnforcesByteCap(t *testing.T) {
 	}
 }
 
-// The legacy flat store shares `~/.cache/mole` with shell-side state, so the
+// The legacy flat store shares `~/.cache/vole` with shell-side state, so the
 // sweep is scoped to the two names the analyzer ever wrote there.
 func TestSweepLegacyAnalyzerCacheRemovesOnlyAnalyzerFiles(t *testing.T) {
 	root := t.TempDir()
@@ -1478,7 +1471,7 @@ func TestScanPathConcurrentWarmsChildDirectoryCache(t *testing.T) {
 
 // A cache file costs a 4KB block plus an inode to memoize what one readdir
 // returns, so cheap subtrees must not get one. Unbounded admission is what grew
-// ~/.cache/mole to 1.88M files / 7.82GB on a user's Mac.
+// ~/.cache/vole to 1.88M files / 7.82GB on a user's Mac.
 func TestScanPathConcurrentSkipsCacheForCheapSubdir(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -3831,7 +3824,7 @@ func TestPartialScanCoverageSurvivesEntryLimit(t *testing.T) {
 			t.Fatal("unknown entry displaced a larger measured entry")
 		}
 	}
-	document := performDirectoryScanForJSON(root)
+	document := performDirectoryScanForJSON(root, scanCacheReuse)
 	if document.ScanStatus != scanPartial || document.TotalSize != msg.result.TotalSize || len(document.Entries) != maxEntries+1 {
 		t.Fatalf("JSON lost complete listing or aggregate coverage: %+v", document)
 	}
@@ -4020,9 +4013,9 @@ func TestAnalyzeJSONReportsPartialCoverageAndUnavailableSizes(t *testing.T) {
 		t.Run(fmt.Sprintf("overview=%t", overview), func(t *testing.T) {
 			var result jsonOutput
 			if overview {
-				result = performOverviewScanForJSONWithEntries(root, nil, []dirEntry{{Name: "locked", Path: locked, IsDir: true, Size: -1}, {Name: "root", Path: root, IsDir: true, Size: -1}})
+				result = performOverviewScanForJSONWithEntries(root, nil, []dirEntry{{Name: "locked", Path: locked, IsDir: true, Size: -1}, {Name: "root", Path: root, IsDir: true, Size: -1}}, scanCacheReuse)
 			} else {
-				result = performDirectoryScanForJSON(root)
+				result = performDirectoryScanForJSON(root, scanCacheReuse)
 			}
 			data, err := json.Marshal(result)
 			if err != nil {
@@ -4122,6 +4115,20 @@ func TestTransientPartialIsNotCachedAndDenialOnlyPartialIs(t *testing.T) {
 			root := filepath.Join(home, "root")
 			folded := filepath.Join(root, "node_modules")
 			writeFileWithSize(t, filepath.Join(folded, "file"), 1)
+			want := int64(8192)
+			if tc.transient {
+				expireFoldedWalk(t)
+			} else {
+				// A denial met by the walk itself; du is not needed then.
+				locked := filepath.Join(folded, "locked")
+				if err := os.Mkdir(locked, 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.ReadDir(locked); err == nil {
+					t.Skip("this user can read a folder without permissions")
+				}
+				want = allocatedSize(t, filepath.Join(folded, "file"))
+			}
 			stubDir := t.TempDir()
 			script := fmt.Sprintf("#!/bin/sh\nprintf '8\\tpartial\\n'\nprintf '%%s\\n' '%s' >&2\nexit 1\n", tc.stderr)
 			if err := os.WriteFile(filepath.Join(stubDir, "du"), []byte(script), 0o755); err != nil {
@@ -4137,8 +4144,8 @@ func TestTransientPartialIsNotCachedAndDenialOnlyPartialIs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.State != scanPartial || result.TotalSize != 8192 {
-				t.Fatalf("partial du result lost: state=%s size=%d", result.State, result.TotalSize)
+			if result.State != scanPartial || result.TotalSize != want {
+				t.Fatalf("partial result lost: state=%s size=%d", result.State, result.TotalSize)
 			}
 			if err := saveCacheToDisk(root, result); err != nil {
 				t.Fatal(err)
@@ -4380,7 +4387,7 @@ func countTickMsgs(t *testing.T, cmd tea.Cmd) int {
 func TestOverviewRefillsKeepOneTickLoop(t *testing.T) {
 	m := model{path: "/", isOverview: true}
 	for i := range maxConcurrentOverview + 4 {
-		m.entries = append(m.entries, dirEntry{Path: fmt.Sprintf("/nonexistent-mole-fixture/%d", i), Size: -1})
+		m.entries = append(m.entries, dirEntry{Path: fmt.Sprintf("/nonexistent-vole-fixture/%d", i), Size: -1})
 	}
 	t.Cleanup(func() { m.cancelOverviewScans(nil) })
 	if got := countTickMsgs(t, m.scheduleOverviewScans()); got != 1 {
@@ -5251,11 +5258,11 @@ func TestDirectoryJSONDeduplicatesHardlinksAcrossRepeatedScans(t *testing.T) {
 	}
 	want := getActualFileSize(fileA, info)
 
-	first := performScanForJSON(root, false)
+	first := performScanForJSON(root, false, scanCacheReuse)
 	if first.TotalSize != want {
 		t.Fatalf("first scan total = %d, want %d", first.TotalSize, want)
 	}
-	second := performScanForJSON(root, false)
+	second := performScanForJSON(root, false, scanCacheReuse)
 	if second.TotalSize != want {
 		t.Fatalf("second scan total = %d, want %d (cached subtree double-counted hardlink)", second.TotalSize, want)
 	}

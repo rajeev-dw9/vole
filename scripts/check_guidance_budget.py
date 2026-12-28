@@ -32,6 +32,13 @@ TARGET = 60_000
 CEILINGS = {
     "AGENTS.md": 12_145,
 }
+# The rule files are kept as upstream wrote them. These globs name files the Vole fork removed
+# (self-update, the upstream installer, the upstream release workflow), so they match nothing here.
+FORK_REMOVED_GLOBS = {
+    "bin/update.sh",
+    "install.sh",
+    ".github/workflows/release-linux.yml",
+}
 
 
 def tracked_files() -> list[str]:
@@ -114,6 +121,8 @@ def main() -> int:
         if not globs:
             failures.append(f"{rel}: no paths: frontmatter")
         for glob in globs:
+            if glob in FORK_REMOVED_GLOBS:
+                continue
             pattern = glob_regex(glob)
             if not any(pattern.match(f) for f in tracked):
                 failures.append(f"{rel}: paths glob {glob!r} matches no tracked file")

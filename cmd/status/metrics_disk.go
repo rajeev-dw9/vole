@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
@@ -42,9 +43,10 @@ var (
 	diskPartitionsFunc = func(bool) ([]disk.PartitionStat, error) {
 		return readMountinfo("/proc/self/mountinfo")
 	}
-	diskUsageFunc = disk.Usage
-	// sysRoot is the tree /sys/fs/btrfs and /sys/class/block are read from;
-	// tests point it at a fixture.
+	diskUsageFunc      = disk.Usage
+	diskIOCountersFunc = func() (map[string]disk.IOCountersStat, error) { return disk.IOCounters() }
+	// sysRoot is the tree /sys/fs/btrfs, /sys/block and /sys/class are read
+	// from; tests point it at a fixture.
 	sysRoot = "/"
 )
 
@@ -109,6 +111,7 @@ func collectDisksFromMounts() ([]DiskStatus, error) {
 			Device:      part.Device,
 			Used:        usage.Used,
 			Total:       usage.Total,
+			Available:   usage.Free, // statfs bavail
 			UsedPercent: usage.UsedPercent,
 			Fstype:      part.Fstype,
 			External:    isExternalMount(part.Mountpoint),
@@ -118,7 +121,12 @@ func collectDisksFromMounts() ([]DiskStatus, error) {
 	}
 
 	sort.SliceStable(disks, func(i, j int) bool {
-		// First, prefer internal disks over external
+		// The root filesystem leads, so the cap below never drops the disk the
+		// health score and the low-space warning are about.
+		if rootI, rootJ := disks[i].Mount == "/", disks[j].Mount == "/"; rootI != rootJ {
+			return rootI
+		}
+		// Then prefer internal disks over external
 		if disks[i].External != disks[j].External {
 			return !disks[i].External
 		}
@@ -255,15 +263,19 @@ type trashSizeFlight struct {
 	approx bool
 }
 
-func (c *Collector) collectDiskIO(now time.Time) DiskIOStatus {
-	counters, err := disk.IOCounters()
+// collectDiskIO reads clock right after the counters: a full pass samples the
+// CPU for 100ms first, and dividing by the time the pass began reported several
+// times the real rate.
+func (c *Collector) collectDiskIO(clock func() time.Time) DiskIOStatus {
+	counters, err := diskIOCountersFunc()
+	now := clock()
 	if err != nil || len(counters) == 0 {
 		return DiskIOStatus{}
 	}
 
 	var total disk.IOCountersStat
 	for name, v := range counters {
-		if !isPhysicalDiskName(name, "/") {
+		if !isPhysicalDiskName(name, sysRoot) {
 			continue
 		}
 		total.ReadBytes += v.ReadBytes
@@ -379,6 +391,9 @@ func trashDirModTime() (time.Time, bool) {
 	return info.ModTime(), true
 }
 
+// scanTrashSize measures disk use, not file length, so Status and Clean agree:
+// allocated blocks, directories included, each hard-linked file once. Trash/files
+// itself is not in the Trash, and ext4 keeps it large after it was emptied.
 func scanTrashSize() (uint64, bool) {
 	env, err := xdgtrash.DefaultEnv()
 	if err != nil {
@@ -388,6 +403,8 @@ func scanTrashSize() (uint64, bool) {
 	defer cancel()
 	var total uint64
 	var incomplete bool
+	type inode struct{ dev, ino uint64 }
+	seen := make(map[inode]bool)
 	trashPath := filepath.Join(env.HomeTrash(), "files")
 	_ = filepath.WalkDir(trashPath, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
@@ -399,16 +416,27 @@ func scanTrashSize() (uint64, bool) {
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
+		if path == trashPath {
 			return nil
 		}
-		if !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				total += uint64(info.Size())
-			} else {
-				incomplete = true
-			}
+		info, err := d.Info()
+		if err != nil {
+			incomplete = true
+			return nil
 		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			total += uint64(info.Size())
+			return nil
+		}
+		if !d.IsDir() && stat.Nlink > 1 {
+			key := inode{uint64(stat.Dev), stat.Ino}
+			if seen[key] {
+				return nil
+			}
+			seen[key] = true
+		}
+		total += uint64(stat.Blocks) * 512
 		return nil
 	})
 	return total, incomplete || ctx.Err() != nil

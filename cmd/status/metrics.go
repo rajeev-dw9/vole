@@ -194,10 +194,13 @@ type MemoryPressureStats struct {
 }
 
 type DiskStatus struct {
-	Mount       string  `json:"mount"`
-	Device      string  `json:"device"`
-	Used        uint64  `json:"used"`
-	Total       uint64  `json:"total"`
+	Mount  string `json:"mount"`
+	Device string `json:"device"`
+	Used   uint64 `json:"used"`
+	Total  uint64 `json:"total"`
+	// Available is what an ordinary user can still write. ext4 keeps about 5%
+	// for root, so it is smaller than Total-Used.
+	Available   uint64  `json:"available"`
 	UsedPercent float64 `json:"used_percent"`
 	Fstype      string  `json:"fstype"`
 	External    bool    `json:"external"`
@@ -209,6 +212,7 @@ type DiskStatus struct {
 
 type NetworkStatus struct {
 	defaultTunnel bool    // Sample-local routing hint; not part of the JSON contract.
+	carried       bool    // Its traffic is already counted on an interface below it; a row, but not part of the totals.
 	defaultRoute  bool    // Carries the default route, tunnel or not; the IP line uses it, sort and totals use defaultTunnel.
 	Name          string  `json:"name"`
 	RxRateMBs     float64 `json:"rx_rate_mbs"`
@@ -378,6 +382,16 @@ func getStaticHostInfo() host.InfoStat {
 	return cachedHostStatic
 }
 
+// countProcesses counts the numeric entries of /proc. sysinfo(2) is no help:
+// its procs field counts threads. 0 means unknown.
+func countProcesses() uint64 {
+	names, err := readProcPIDNames("/proc")
+	if err != nil {
+		return 0
+	}
+	return uint64(len(names))
+}
+
 func collectHostInfo() *host.InfoStat {
 	meta := getStaticHostInfo()
 	var si unix.Sysinfo_t
@@ -389,7 +403,7 @@ func collectHostInfo() *host.InfoStat {
 		return &host.InfoStat{
 			Hostname:        meta.Hostname,
 			Uptime:          uptime,
-			Procs:           uint64(si.Procs),
+			Procs:           countProcesses(),
 			Platform:        meta.Platform,
 			PlatformVersion: meta.PlatformVersion,
 		}
@@ -459,8 +473,8 @@ func (c *Collector) collectFast(includeProcesses bool) (MetricsSnapshot, error) 
 		func() (err error) { collected.cpuStats, err = collectCPUFast(); return },
 		func() (err error) { collected.memStats, err = collectMemoryFast(); return },
 		func() (err error) { collected.diskStats, err = collectDisksFast(); return },
-		func() (err error) { collected.diskIO = c.collectDiskIO(now); return nil },
-		func() (err error) { collected.netStats = c.collectNetwork(now); return nil },
+		func() (err error) { collected.diskIO = c.collectDiskIO(time.Now); return nil },
+		func() (err error) { collected.netStats = c.collectNetwork(time.Now); return nil },
 	}
 	if includeProcesses {
 		tasks = append(tasks, func() error { return collectProcessesInto(&collected) })
@@ -525,8 +539,8 @@ func (c *Collector) collectFull() (MetricsSnapshot, error) {
 			next.trashSize, next.trashApprox = collected.trashSize, collected.trashApprox
 			return nil
 		},
-		func() (err error) { collected.diskIO = c.collectDiskIO(now); return nil },
-		func() (err error) { collected.netStats = c.collectNetworkFull(now); return nil },
+		func() (err error) { collected.diskIO = c.collectDiskIO(time.Now); return nil },
+		func() (err error) { collected.netStats = c.collectNetworkFull(time.Now); return nil },
 		func() error {
 			collected.proxyStats = collectProxy()
 			next.proxy = collected.proxyStats

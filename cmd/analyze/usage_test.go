@@ -12,10 +12,10 @@ import (
 // otherwise inherit the previous run's error handling.
 func resetFlags(t *testing.T) {
 	t.Helper()
-	saved := *jsonMode
+	saved, savedFresh, savedWait := *jsonMode, *freshMode, *waitMode
 	t.Cleanup(func() {
-		flag.CommandLine.Init("mo analyze", flag.ExitOnError)
-		*jsonMode = saved
+		flag.CommandLine.Init("vole analyze", flag.ExitOnError)
+		*jsonMode, *freshMode, *waitMode = saved, savedFresh, savedWait
 	})
 }
 
@@ -36,8 +36,8 @@ func TestParseArgsHelpGoesToStdout(t *testing.T) {
 			if stderr.Len() != 0 {
 				t.Errorf("stderr = %q, want empty: help is data, not an error", stderr.String())
 			}
-			if !strings.HasPrefix(stdout.String(), "Usage: mo analyze") {
-				t.Errorf("stdout = %q, want it to start with the mo analyze usage line", stdout.String())
+			if !strings.HasPrefix(stdout.String(), "Usage: vole analyze") {
+				t.Errorf("stdout = %q, want it to start with the vole analyze usage line", stdout.String())
 			}
 		})
 	}
@@ -79,8 +79,8 @@ func TestParseArgsUnknownFlagExitsOne(t *testing.T) {
 	if !strings.Contains(stderr.String(), "not defined") {
 		t.Errorf("stderr = %q, want it to name the offending flag", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "mo analyze --help") {
-		t.Errorf("stderr = %q, want it to point at mo analyze --help", stderr.String())
+	if !strings.Contains(stderr.String(), "vole analyze --help") {
+		t.Errorf("stderr = %q, want it to point at vole analyze --help", stderr.String())
 	}
 }
 
@@ -116,7 +116,7 @@ func TestParseArgsRejectsExtraPaths(t *testing.T) {
 		code, keepGoing := parseArgs(args, &stdout, &stderr)
 		if code != 1 || keepGoing || stdout.Len() != 0 ||
 			!strings.Contains(stderr.String(), args[len(args)-1]) ||
-			!strings.Contains(stderr.String(), "mo analyze --help") {
+			!strings.Contains(stderr.String(), "vole analyze --help") {
 			t.Errorf("%q: code=%d continue=%t stdout=%q stderr=%q", args, code, keepGoing, &stdout, &stderr)
 		}
 	}
@@ -128,5 +128,17 @@ func TestParseArgsAcceptsLiteralPathAfterSeparator(t *testing.T) {
 	code, keepGoing := parseArgs([]string{"--json", "--", "--literal"}, &stdout, &stderr)
 	if code != 0 || !keepGoing || flag.NArg() != 1 || flag.Arg(0) != "--literal" {
 		t.Fatalf("code=%d continue=%t args=%v stderr=%q", code, keepGoing, flag.Args(), &stderr)
+	}
+}
+
+func TestParseArgsFreshNeedsJSON(t *testing.T) {
+	resetFlags(t)
+	*jsonMode = false
+	var stdout, stderr bytes.Buffer
+	if code, keepGoing := parseArgs([]string{"--fresh"}, &stdout, &stderr); code != 1 || keepGoing || !strings.Contains(stderr.String(), "--json") {
+		t.Fatalf("--fresh alone: code=%d continue=%t stderr=%q", code, keepGoing, &stderr)
+	}
+	if code, keepGoing := parseArgs([]string{"--json", "--fresh"}, &stdout, &stderr); code != 0 || !keepGoing || !*freshMode {
+		t.Fatalf("--json --fresh: code=%d continue=%t fresh=%t", code, keepGoing, *freshMode)
 	}
 }

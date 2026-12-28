@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -121,5 +123,19 @@ func TestWatchHonorsIntervalAfterInitialSnapshot(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWatchEncodeFailureIsSilentOnlyForAClosedStdout(t *testing.T) {
+	for _, err := range []error{&os.PathError{Op: "write", Err: syscall.EPIPE}, os.ErrClosed} {
+		var stderr bytes.Buffer
+		if code := watchEncodeExitCode(err, &stderr); code != 0 || stderr.Len() != 0 {
+			t.Errorf("%v: code %d, stderr %q", err, code, stderr.String())
+		}
+	}
+	var stderr bytes.Buffer
+	err := json.NewEncoder(&bytes.Buffer{}).Encode(math.NaN())
+	if code := watchEncodeExitCode(err, &stderr); code != 1 || !strings.Contains(stderr.String(), "NaN") {
+		t.Errorf("NaN: code %d, stderr %q", code, stderr.String())
 	}
 }

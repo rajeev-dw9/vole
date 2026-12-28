@@ -1,0 +1,11 @@
+#!/bin/sh
+# Vole: before the files go, drop the bytecode Python left in the program's
+# folder when Vole 0.10.0 was started with sudo. dpkg does not know those files
+# and would leave /opt/vole behind because of them.
+set -e
+
+if [ "$1" = remove ]; then
+    rm -rf /opt/vole/gui/volegui/__pycache__
+fi
+
+exit 0

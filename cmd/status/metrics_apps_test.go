@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -221,6 +222,9 @@ func TestBuildTopAppsAggregatesGPUMemoryWithSingleGrouping(t *testing.T) {
 	if got[0].ID != "org.mozilla.firefox" || got[0].GPUMemoryBytes != 384 {
 		t.Fatalf("got[0] = %+v, want GPU=384", got[0])
 	}
+	if !slices.Equal(got[0].PIDs, []int{1, 2}) || got[1].PIDs != nil {
+		t.Fatalf("pids = %v and %v, want the app's processes on the app row only", got[0].PIDs, got[1].PIDs)
+	}
 	if got[1].PID != 3 || got[1].GPUMemoryBytes != 64 {
 		t.Fatalf("got[1] = %+v, want GPU=64", got[1])
 	}
@@ -249,5 +253,31 @@ func TestCollectHostInfoCachesStaticMetadata(t *testing.T) {
 	}
 	if first.Hostname != "box" || second.Platform != "debian" || second.PlatformVersion != "12" {
 		t.Fatalf("unexpected cached host info: first=%+v second=%+v", first, second)
+	}
+}
+
+func TestTopAppsIncludeIdleProcessesHoldingMuchMemory(t *testing.T) {
+	var procs []ProcessInfo
+	for i := range 60 {
+		procs = append(procs, ProcessInfo{PID: 100 + i, Name: "busy", CPU: float64(100 - i), MemoryBytes: 1 << 20})
+	}
+	procs = append(procs, ProcessInfo{PID: 7, Name: "idle-hog", MemoryBytes: 700 << 20})
+	rows := buildTopApps("", procs, time.Unix(1, 0))
+	if rows[0].PID != 100 || rows[len(rows)-1].Name != "idle-hog" {
+		t.Fatalf("want CPU order ending in the idle hog, got %+v", rows)
+	}
+	if len(rows) < topAppRowsPerRanking || len(rows) > 2*topAppRowsPerRanking {
+		t.Fatalf("%d rows", len(rows))
+	}
+}
+
+func TestHostInfoCountsProcessesNotThreads(t *testing.T) {
+	names, err := readProcPIDNames("/proc")
+	if err != nil {
+		t.Skip("no /proc")
+	}
+	// Processes come and go between the two reads.
+	if got := int(collectHostInfo().Procs); got == 0 || got > 2*len(names)+10 {
+		t.Fatalf("Procs = %d with %d entries in /proc", got, len(names))
 	}
 }

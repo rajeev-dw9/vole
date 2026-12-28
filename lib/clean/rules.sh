@@ -71,12 +71,12 @@ mole_rule_root_ok() {
 mole_clean_rules_unchecked() {
     local c="$MOLE_CACHE_HOME"
     cat << RULES
-Browsers|Chromium cache|$c/chromium|chromium
+Browsers|Chromium cache|$c/chromium|chromium,chromium-browser
 Browsers|Google Chrome cache|$c/google-chrome|chrome
 Browsers|Brave cache|$c/BraveSoftware|brave
 Browsers|Microsoft Edge cache|$c/microsoft-edge|msedge
 Browsers|Vivaldi cache|$c/vivaldi|vivaldi-bin
-Browsers|Firefox cache|$c/mozilla/firefox|firefox
+Browsers|Firefox cache|$c/mozilla/firefox|firefox,firefox-esr,firefox-bin
 Browsers|Zen cache|$c/zen|zen,zen-bin
 RULES
     mole_browser_profile_rules
@@ -173,7 +173,7 @@ mole_gpu_shader_rules() {
     done
     dir="$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/shadercache"
     mole_rule_root_plain "$dir" && printf 'GPU shaders|Steam shader cache|%s|flatpak:com.valvesoftware.Steam\n' "$dir"
-    printf 'GPU shaders|Lutris cache|%s|lutris,wineserver\n' "$c/lutris/shaders"
+    printf 'GPU shaders|Lutris shader cache|%s|lutris,wineserver\n' "$c/lutris/shaders"
 }
 
 # Game launchers. steamapps/common, compatdata, userdata and config are never
@@ -208,7 +208,7 @@ mole_browser_profile_rules() {
         "GrShaderCache" "GraphiteDawnCache"
     )
     for spec in \
-        "chromium|Chromium|chromium" \
+        "chromium|Chromium|chromium,chromium-browser" \
         "google-chrome|Google Chrome|chrome" \
         "google-chrome-beta|Google Chrome Beta|chrome" \
         "google-chrome-unstable|Google Chrome Dev|chrome" \
@@ -365,7 +365,7 @@ Developer tools|rbenv download cache|$HOME/.rbenv/cache|rbenv,ruby-build
 Developer tools|pre-commit cache|$c/pre-commit|pre-commit
 Developer tools|Ruff cache|$c/ruff|ruff
 Developer tools|mypy cache|$c/mypy|mypy,dmypy
-Developer tools|Go build cache|$c/go-build|go,gopls
+Developer tools|Go build cache|$c/go-build|go,gopls|except:fuzz
 Developer tools|Go module cache|$HOME/go/pkg/mod|go,gopls|tool:go
 Developer tools|Cargo download cache|$cargo/registry/cache|$rust
 Developer tools|rustup downloads|$HOME/.rustup/downloads|rustup,rustup-init,$rust,rustfmt,cargo-clippy
@@ -433,7 +433,9 @@ mole_flatpak_cache_rules() {
         [[ -d "$dir" && ! -L "$dir" ]] || continue
         id="${dir%/cache}"
         id="${id##*/}"
-        [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+        # An app id always has a dot. Without this check a folder named "pip"
+        # would give a second row called "pip cache".
+        [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*[.][A-Za-z0-9._-]*$ ]] || continue
         printf 'Flatpak apps|%s cache|%s|flatpak:%s\n' "$id" "$dir" "$id"
     done
 }
@@ -473,7 +475,9 @@ mole_rule_children() {
         obsolete) mole_select_obsolete_extensions "$root" ;;
         suffix:*) find "$root" -mindepth 1 -maxdepth 1 -type f -name "*${selector#suffix:}" -print0 2> /dev/null ;;
         # Oh My Zsh's completions/ is on fpath: an open zsh autoloads a
-        # completion from it on the first Tab (tw93/Mole#2110).
+        # completion from it on the first Tab (tw93/Mole#2110). Go's fuzz/
+        # holds the inputs `go test -fuzz` found: no build brings them back,
+        # and `go clean -cache` keeps them too.
         except:?*) find "$root" -mindepth 1 -maxdepth 1 ! -name "${selector#except:}" -print0 2> /dev/null ;;
         *) return 0 ;;
     esac
@@ -528,9 +532,10 @@ mole_select_app_cache_children() {
 mole_running_exes() {
     local pid exe comm
     [[ -d "$_MOLE_PROC_ROOT/self" ]] || return 2
+    mole_read_proc_exes
     for pid in "$_MOLE_PROC_ROOT"/[0-9]*; do
         mole_pid_mine "$pid" || continue
-        if exe=$(readlink -- "$pid/exe" 2> /dev/null); then
+        if mole_proc_exe exe "$pid"; then
             printf '%s\n' "${exe% (deleted)}"
         else
             comm=""
@@ -546,13 +551,17 @@ mole_running_exes() {
 # and its comm is the tool's (the link's name) or node, which runs a
 # folder-style version (Cursor Agent versions/<v>/) or a renamed one.
 mole_versions_probe() {
-    local link="$1" tool="${1##*/}" exes line name
-    exes=$(mole_running_exes) || return 2
-    while IFS= read -r line; do
+    local link="$1" tool="${1##*/}" line name
+    local -a exes=()
+    # Never a here-string in an owner probe: bash before 5.1 writes it to a
+    # temporary file, and on a full disk the loop would then see no process.
+    mapfile -t exes < <(mole_running_exes) || return 2
+    wait "$!" || return 2
+    for line in ${exes[@]+"${exes[@]}"}; do
         [[ "$line" == comm:* ]] || continue
         name="${line#comm:}"
         [[ "$name" == node || "$name" == "${tool:0:15}" || "$name" == cursor-agent ]] && return 2
-    done <<< "$exes"
+    done
     return 0
 }
 
@@ -587,17 +596,18 @@ mole_select_old_versions() {
 
     # Which versions run cannot be told: nothing is selected (clean says so).
     mole_versions_probe "$link" || return 0
-    local exes
-    exes=$(mole_running_exes) || return 0
+    local -a exes=()
+    mapfile -t exes < <(mole_running_exes) || return 0
+    wait "$!" || return 0
     local i path in_use exe
     for ((i = 1; i < ${#others[@]}; i++)); do
         path="$root/${others[i]}"
         in_use=false
-        while IFS= read -r exe; do
+        for exe in ${exes[@]+"${exes[@]}"}; do
             [[ "$exe" == "$path" || "$exe" == "$path/"* || "$exe" == "$root_real/${others[i]}" || "$exe" == "$root_real/${others[i]}/"* ]] && in_use=true && break
             # An unreadable executable whose comm is this version's file name.
             [[ "$exe" == "comm:${others[i]:0:15}" ]] && in_use=true && break
-        done <<< "$exes"
+        done
         [[ "$in_use" == false ]] && printf '%s\0' "$path"
     done
     return 0

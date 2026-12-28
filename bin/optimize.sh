@@ -17,38 +17,48 @@ source "$SCRIPT_DIR/lib/optimize/tasks.sh"
 mole_refuse_root
 
 DRY_RUN=false
-for arg in "$@"; do
+while [[ $# -gt 0 ]]; do
+    arg="$1"
+    shift
     case "$arg" in
         --dry-run | -n) DRY_RUN=true ;;
         --debug) export MO_DEBUG=1 ;;
+        --porcelain)
+            if [[ $# -eq 0 ]] || ! mole_porcelain_open "$1"; then
+                echo "--porcelain needs an open file descriptor number." >&2
+                exit 1
+            fi
+            shift
+            ;;
         -h | --help)
-            echo "Usage: mo optimize [OPTIONS]"
+            echo "Usage: vole optimize [OPTIONS]"
             echo ""
             echo "Refresh caches and services, and point out what needs your attention."
             echo ""
             echo "Options:"
             echo "  --dry-run, -n     Preview optimization without making changes"
+            echo "  --porcelain FD    Also write machine-readable records to this open descriptor"
             echo "  --debug           Show detailed operation logs"
             echo "  -h, --help        Show this help message"
             exit 0
             ;;
         *)
             echo "Unknown option: $arg" >&2
-            echo "Use 'mo optimize --help' for supported options." >&2
+            echo "Use 'vole optimize --help' for supported options." >&2
             exit 1
             ;;
     esac
 done
 export DRY_RUN
 
-trap 'stop_inline_spinner; show_cursor; echo ""; exit 130' INT TERM
+trap 'stop_inline_spinner; show_cursor; echo ""; exit 130' INT TERM HUP
 
 # "⚙ System  6/16 GB RAM | 120/480 GB Disk | Uptime 3d", as on macOS.
 show_system_line() {
     local mem_total mem_avail disk_total disk_used up
     mem_total=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo 2> /dev/null || echo 0)
     mem_avail=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2> /dev/null || echo 0)
-    read -r disk_total disk_used < <(df -kP / 2> /dev/null | awk 'NR == 2 { print $2, $3 }') || true
+    read -r disk_total disk_used < <(timeout --foreground 10 df -kP / 2> /dev/null | awk 'NR == 2 { print $2, $3 }') || true
     up=$(awk '{ print $1 }' /proc/uptime 2> /dev/null || echo 0)
     awk -v mt="${mem_total:-0}" -v ma="${mem_avail:-0}" -v dt="${disk_total:-0}" -v du="${disk_used:-0}" -v up="${up:-0}" 'BEGIN {
         g = 1048576
@@ -76,7 +86,9 @@ busiest_processes() {
             printf "%s %.0f%%\n", name, $9; if (++n == 3) exit
         }
     ' | paste -sd ',' - | sed 's/,/, /g' || true
-    rmdir "$cfg" 2> /dev/null || true
+    # top makes a procps folder in the config folder it is given.
+    rmdir -- "$cfg/procps" 2> /dev/null || true
+    rmdir -- "$cfg" 2> /dev/null || true
 }
 
 show_diagnosis() {
@@ -106,6 +118,15 @@ show_diagnosis() {
     [[ "$found" == true ]] || echo -e "  ${GREEN}${ICON_SUCCESS}${NC} No sustained CPU, memory or disk pressure"
 }
 
+# Pass stdin through and repeat each non-empty line as an "info" record.
+porcelain_info() {
+    local line
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        [[ -z "${line//[[:space:]]/}" ]] || mole_porcelain info "$line"
+    done
+}
+
 FIRST_ACTION=true
 run_task() {
     local name="$1" fn="$2" before
@@ -115,6 +136,7 @@ run_task() {
         echo ""
     fi
     echo -e "${BLUE}${ICON_ARROW} ${name}${NC}"
+    mole_porcelain task "$name"
     _OPT_CURRENT="$name"
     before=${#OPT_TASK_OUTCOMES[@]}
     local task_rc=0
@@ -124,6 +146,7 @@ run_task() {
     if ((${#OPT_TASK_OUTCOMES[@]} != before + 1)); then
         OPT_TASK_NAMES=("${OPT_TASK_NAMES[@]:0:before}" "$name")
         OPT_TASK_OUTCOMES=("${OPT_TASK_OUTCOMES[@]:0:before}" failed)
+        mole_porcelain outcome "$name" failed
     fi
 }
 
@@ -136,6 +159,9 @@ show_summary() {
     attention=$(opt_count attention)
     failed=$(opt_count failed)
     local -a parts=() details=()
+    local mode=real
+    [[ "$DRY_RUN" == "true" ]] && mode=dry
+    mole_porcelain summary "$mode" "$applied" "$unchanged" "$skipped" "$unavailable" "$attention" "$failed" "$OPT_RECLAIMED_BYTES"
     ((unchanged > 0)) && parts+=("$unchanged unchanged")
     ((skipped > 0)) && parts+=("$skipped skipped")
     ((unavailable > 0)) && parts+=("$unavailable unavailable")
@@ -165,41 +191,61 @@ show_summary() {
 }
 
 main() {
+    # Name and function of every task this run will do, in order.
+    local i
+    local -a names=() tasks=(
+        "Font Cache Refresh" task_fonts
+        "App Launchers" task_launchers
+        "Icon Cache Refresh" task_icon_cache
+        "Autostart Entries" task_autostart
+        "Failed Services" task_services
+    )
+    if command -v pacman > /dev/null 2>&1; then
+        tasks+=(
+            "Orphan Packages" task_orphans
+            "Package Database Lock" task_pacman_lock
+            "Pending Config Merges" task_pacnew
+            "Packages To Rebuild" task_rebuild
+            "Unowned Files" task_unowned
+        )
+    fi
+    if command -v apt-get > /dev/null 2>&1 && command -v dpkg-query > /dev/null 2>&1; then
+        tasks+=(
+            "Unneeded Packages" task_apt_autoremove
+            "Leftover Package Configs" task_apt_residual
+        )
+        # On a system with both package managers one name stands for one task.
+        if command -v pacman > /dev/null 2>&1; then
+            tasks+=("Pending Debian Config Merges" task_dpkg_merges)
+        else
+            tasks+=("Pending Config Merges" task_dpkg_merges)
+        fi
+    fi
+    tasks+=(
+        "Browser Databases" task_browser_dbs
+        "Disk TRIM" task_trim
+        "Power Management" task_power
+        "Home Folder Ownership" task_home_ownership
+        "Broken Links" task_broken_symlinks
+    )
+    for ((i = 0; i < ${#tasks[@]}; i += 2)); do names+=("${tasks[i]}"); done
+    mole_porcelain plan "${names[@]}"
+
     echo -e "${PURPLE_BOLD}Optimize${NC}"
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "${YELLOW}${ICON_DRY_RUN} DRY RUN MODE${NC}, No files will be modified"
     fi
     echo ""
-    show_system_line
-    show_diagnosis
+    show_system_line | porcelain_info
+    show_diagnosis | porcelain_info
     echo ""
 
-    run_task "Font Cache Refresh" task_fonts
-    run_task "App Launchers" task_launchers
-    run_task "Icon Cache Refresh" task_icon_cache
-    run_task "Autostart Entries" task_autostart
-    run_task "Failed Services" task_services
-    if command -v pacman > /dev/null 2>&1; then
-        run_task "Orphan Packages" task_orphans
-        run_task "Package Database Lock" task_pacman_lock
-        run_task "Pending Config Merges" task_pacnew
-        run_task "Packages To Rebuild" task_rebuild
-        run_task "Unowned Files" task_unowned
-    fi
-    if command -v apt-get > /dev/null 2>&1 && command -v dpkg-query > /dev/null 2>&1; then
-        run_task "Unneeded Packages" task_apt_autoremove
-        run_task "Leftover Package Configs" task_apt_residual
-        run_task "Pending Config Merges" task_dpkg_merges
-    fi
-    run_task "Browser Databases" task_browser_dbs
-    run_task "Disk TRIM" task_trim
-    run_task "Power Management" task_power
-    run_task "Home Folder Ownership" task_home_ownership
-    run_task "Broken Links" task_broken_symlinks
+    for ((i = 0; i < ${#tasks[@]}; i += 2)); do
+        run_task "${tasks[i]}" "${tasks[i + 1]}"
+    done
 
     show_summary
     echo ""
-    local i
     for i in "${!OPT_TASK_OUTCOMES[@]}"; do
         [[ "${OPT_TASK_OUTCOMES[i]}" == failed ]] && log_operation optimize TASK_FAILED "${OPT_TASK_NAMES[i]}" "task outcome"
     done

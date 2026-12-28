@@ -4,16 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/tw93/mole/internal/mountinfo"
 )
 
 // mountInfo is one parsed line of /proc/self/mountinfo.
-type mountInfo struct {
-	Major, Minor string
-	Root         string // path within the filesystem that forms this mount's root
-	Mountpoint   string
-	Options      string
-	FSType       string
-	Source       string
+type mountInfo = mountinfo.Mount
+
+func parseMountInfo(text string) []mountInfo {
+	mounts, _ := mountinfo.Parse(text)
+	return mounts
 }
 
 // Read the mount table, without probing or waking mounted filesystems.
@@ -24,76 +24,6 @@ func mountedVolumeOverviewEntries() []dirEntry {
 		return nil
 	}
 	return overviewEntriesForMounts(parseMountInfo(string(data)))
-}
-
-// unescapeMountField decodes the octal escapes (\040 for a space, \011, \012,
-// \134) the kernel writes into mountinfo path fields.
-func unescapeMountField(s string) string {
-	if !strings.Contains(s, `\`) {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+4 <= len(s) {
-			if v, ok := octalByte(s[i+1 : i+4]); ok {
-				b.WriteByte(v)
-				i += 3
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
-}
-
-func octalByte(s string) (byte, bool) {
-	if len(s) != 3 {
-		return 0, false
-	}
-	v := 0
-	for i := 0; i < 3; i++ {
-		if s[i] < '0' || s[i] > '7' {
-			return 0, false
-		}
-		v = v*8 + int(s[i]-'0')
-	}
-	if v > 255 {
-		return 0, false
-	}
-	return byte(v), true
-}
-
-// parseMountInfo parses proc(5) mountinfo text. Lines it cannot read are
-// dropped; the optional fields before the "-" separator vary in number.
-func parseMountInfo(text string) []mountInfo {
-	var mounts []mountInfo
-	for line := range strings.Lines(text) {
-		fields := strings.Fields(line)
-		sep := -1
-		for i, f := range fields {
-			if f == "-" {
-				sep = i
-				break
-			}
-		}
-		if sep < 6 || len(fields) < sep+3 {
-			continue
-		}
-		dev := strings.SplitN(fields[2], ":", 2)
-		if len(dev) != 2 {
-			continue
-		}
-		mounts = append(mounts, mountInfo{
-			Major:      dev[0],
-			Minor:      dev[1],
-			Root:       unescapeMountField(fields[3]),
-			Mountpoint: unescapeMountField(fields[4]),
-			Options:    fields[5],
-			FSType:     fields[sep+1],
-			Source:     unescapeMountField(fields[sep+2]),
-		})
-	}
-	return mounts
 }
 
 var pseudoFSTypes = map[string]bool{

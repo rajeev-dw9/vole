@@ -41,16 +41,16 @@ func TestGetDirectoryLogicalSizeWithExclude(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getDirectoryLogicalSizeWithExclude (no exclude) error: %v", err)
 	}
-	if total != 600 {
-		t.Fatalf("expected total 600 bytes, got %d", total)
+	if want := allocatedSize(t, homeFile, libFile, projectLibFile); total != want {
+		t.Fatalf("expected total %d bytes, got %d", want, total)
 	}
 
 	excluding, err := getDirectoryLogicalSizeWithExclude(context.Background(), base, filepath.Join(base, "Library"), nil)
 	if err != nil {
 		t.Fatalf("getDirectoryLogicalSizeWithExclude (exclude Library) error: %v", err)
 	}
-	if excluding != 400 {
-		t.Fatalf("expected 400 bytes when excluding top-level Library, got %d", excluding)
+	if want := allocatedSize(t, homeFile, projectLibFile); excluding != want {
+		t.Fatalf("expected %d bytes when excluding top-level Library, got %d", want, excluding)
 	}
 }
 
@@ -329,6 +329,7 @@ func TestScanUnreadableDescendantPreservesCoverageAndGoodCache(t *testing.T) {
 }
 
 func TestFoldedDirectoryRetainsPartialDuOutput(t *testing.T) {
+	expireFoldedWalk(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, "root")
@@ -353,7 +354,7 @@ func TestFoldedDirectoryRetainsPartialDuOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if result.State != scanPartial || result.TotalSize != 8192 || len(result.Entries) != 1 || result.Entries[0].State != scanPartial {
-		t.Fatalf("partial du result was lost or replaced by fallback walk: %+v", result)
+		t.Fatalf("partial du result was lost: %+v", result)
 	}
 }
 

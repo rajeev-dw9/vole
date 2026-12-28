@@ -1,12 +1,12 @@
 name: Test
 
-# Mole CLI (Linux) only: Linux runners, Arch inside an archlinux container.
-# Tests run as an unprivileged user because Mole refuses root.
+# Linux runners only, Arch inside an archlinux container.
+# Tests run as an unprivileged user because Vole refuses root.
 on:
   push:
-    branches: [linux]
+    branches: [vole]
   pull_request:
-    branches: [linux]
+    branches: [vole]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +26,7 @@ jobs:
         run: pacman -Syu --noconfirm --needed bash bats git go make procps-ng python shellcheck sqlite sudo
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Shellcheck
-        run: shellcheck -x mole mo install.sh bin/*.sh lib/*/*.sh scripts/*.sh
+        run: shellcheck -x vole install.sh bin/*.sh lib/*/*.sh scripts/*.sh gui/vole-gui
       - name: Prepare test user
         run: |
           useradd -m mole
@@ -37,44 +37,41 @@ jobs:
         run: su mole -c "cd '$GITHUB_WORKSPACE' && go test ./cmd/... ./internal/..."
       - name: Bats
         run: su mole -c "cd '$GITHUB_WORKSPACE' && bats tests/"
-      - name: Release archive installs, runs and removes itself
+      - name: Release archive unpacks, runs and removes itself
         run: |
           su mole -c "cd '$GITHUB_WORKSPACE' && scripts/build-release.sh > /dev/null"
           version="$(tr -d '[:space:]' < VERSION)"
+          codename="$(tr -d '[:space:]' < CODENAME)"
           useradd -m fresh
-          cp "release/mole-$version-linux-x86_64.tar.gz" release/SHA256SUMS.txt install.sh /tmp/
-          chmod 644 /tmp/*.tar.gz /tmp/SHA256SUMS.txt /tmp/install.sh
-          su - fresh -c "bash /tmp/install.sh --archive /tmp/mole-$version-linux-x86_64.tar.gz --sums /tmp/SHA256SUMS.txt"
-          su - fresh -c "~/.local/bin/mo --version | grep -qx 'Mole version $version'"
-          su - fresh -c "~/.local/bin/mo clean --dry-run > /dev/null"
-          su - fresh -c "~/.local/bin/mo status --json > /dev/null"
-          su - fresh -c "~/.local/bin/mo remove --yes && test ! -e ~/.local/share/mole"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release
-          path: |
-            release/*.tar.gz
-            release/SHA256SUMS.txt
-            install.sh
-          if-no-files-found: error
-          retention-days: 1
+          cp "release/vole-$version-linux-x86_64.tar.gz" /tmp/
+          chmod 644 /tmp/*.tar.gz
+          su - fresh -c "mkdir -p ~/.local/share ~/.local/bin && tar --no-same-owner -xzf /tmp/vole-$version-linux-x86_64.tar.gz -C ~/.local/share && mv ~/.local/share/vole-$version-linux-x86_64 ~/.local/share/vole && ln -s ~/.local/share/vole/vole ~/.local/bin/vole"
+          su - fresh -c "~/.local/bin/vole --version | grep -qxF 'Vole version $version ($codename)'"
+          su - fresh -c "~/.local/bin/vole clean --dry-run > /dev/null"
+          su - fresh -c "~/.local/bin/vole status --json > /dev/null"
+          su - fresh -c "~/.local/bin/vole remove --yes && test ! -e ~/.local/share/vole && test ! -e ~/.local/bin/vole"
 
-  aarch64:
-    needs: arch
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+  # What people are handed: the .deb, the .run installers and the desktop app.
+  # The runner's own user is not root, so nothing has to switch users here.
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          name: release
-          path: artifact
-      - name: Install the aarch64 archive and run it
+          go-version-file: go.mod
+      - name: Install tools
         run: |
-          archive=$(ls artifact/release/mole-*-linux-aarch64.tar.gz)
-          version=$(basename "$archive" | sed 's/^mole-//; s/-linux-aarch64.tar.gz$//')
-          bash artifact/install.sh --archive "$archive" --sums artifact/release/SHA256SUMS.txt
-          ~/.local/bin/mo --version | grep -qx "Mole version $version"
-          ~/.local/bin/mo clean --dry-run > /dev/null
-          ~/.local/bin/mo status --json > /dev/null
-          ~/.local/bin/mo remove --yes
-          test ! -e ~/.local/share/mole
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bats binutils desktop-file-utils dpkg-dev file libgtk-3-bin sqlite3 xvfb x11-apps \
+            python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-adw-1 librsvg2-common > /dev/null
+      - name: Build helpers
+        run: make build
+      - name: Installer and packages
+        env:
+          # Without this a missing tool skips every case and still counts as a pass.
+          VOLE_REQUIRE_PACKAGE_TESTS: "1"
+        run: bats tests/install.bats tests/remove.bats tests/package.bats
+      - name: Desktop app, end to end
+        run: gui/tests/run-e2e.sh

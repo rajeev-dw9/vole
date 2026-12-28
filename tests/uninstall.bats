@@ -4,7 +4,7 @@ load helpers
 
 @test "Linux launcher and uninstall preserve literal names after the terminator" {
     run env MOLE_TEST_MODE=1 MOLE_SKIP_MAIN=1 bash -c '
-        source "$MOLE_TEST_REPO/mole"
+        source "$MOLE_TEST_REPO/vole"
         mole_debug_session_start() { :; }
         run_mole_command() {
             printf "debug=%s\n" "${MO_DEBUG:-0}"
@@ -128,12 +128,12 @@ EOF
 
 @test "StartupWMClass is an ID only when one launcher declares it" {
     local apps="$HOME/.local/share/applications"
-    desktop "$apps/a.desktop" "Name=A" "StartupWMClass=MoleUniqueClass"
-    desktop "$apps/b.desktop" "Name=B" "StartupWMClass=MoleSharedClass"
-    desktop "$apps/c.desktop" "Name=C" "StartupWMClass=MoleSharedClass"
+    desktop "$apps/a.desktop" "Name=A" "StartupWMClass=VoleUniqueClass"
+    desktop "$apps/b.desktop" "Name=B" "StartupWMClass=VoleSharedClass"
+    desktop "$apps/c.desktop" "Name=C" "StartupWMClass=VoleSharedClass"
     desktop "$apps/d.desktop" "Name=D" "StartupWMClass=Electron"
     mole_run uninstall 'echo "a=$(mole_desktop_wmclass_id "'"$apps"'/a.desktop") b=$(mole_desktop_wmclass_id "'"$apps"'/b.desktop") d=$(mole_desktop_wmclass_id "'"$apps"'/d.desktop")"'
-    [ "$output" = "a=MoleUniqueClass b= d=" ]
+    [ "$output" = "a=VoleUniqueClass b= d=" ]
 }
 
 @test "an AppImage launcher lists the AppImage and owns its launcher and icon" {
@@ -308,11 +308,11 @@ kept_orphan_run_once() {
 
 @test "outside a terminal, uninstall acts only with --yes" {
     local apps="$HOME/.local/share/applications"
-    desktop "$apps/MoleWeb.desktop" "Name=MoleWeb" "Exec=omarchy-launch-webapp https://example.com"
-    run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/uninstall.sh" MoleWeb < /dev/null'
+    desktop "$apps/VoleWeb.desktop" "Name=VoleWeb" "Exec=omarchy-launch-webapp https://example.com"
+    run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/uninstall.sh" VoleWeb < /dev/null'
     [ "$status" -eq 1 ]
     [[ "$output" == *"pass --yes"* ]]
-    [ -f "$apps/MoleWeb.desktop" ]
+    [ -f "$apps/VoleWeb.desktop" ]
 }
 
 @test "Exec wildcards are not expanded into some other AppImage" {
@@ -341,7 +341,7 @@ kept_orphan_run_once() {
 }
 
 @test "a running program whose name is longer than comm holds is seen as running" {
-    local long="mole-long-process-name-probe"
+    local long="vole-long-process-name-probe"
     copy_sleep "$TEST_ROOT/bin/$long"
     "$TEST_ROOT/bin/$long" 30 &
     OWNER_PID=$!
@@ -355,10 +355,10 @@ kept_orphan_run_once() {
 }
 
 @test "a long name shares its first 15 bytes with another program: not taken for it" {
-    copy_sleep "$TEST_ROOT/bin/mole-long-processXYZ"
-    "$TEST_ROOT/bin/mole-long-processXYZ" 30 &
+    copy_sleep "$TEST_ROOT/bin/vole-long-processXYZ"
+    "$TEST_ROOT/bin/vole-long-processXYZ" 30 &
     OWNER_PID=$!
-    mole_run core 'rc=0; mole_process_running mole-long-process-name-probe || rc=$?; echo "rc=$rc"'
+    mole_run core 'rc=0; mole_process_running vole-long-process-name-probe || rc=$?; echo "rc=$rc"'
     [ "$output" = "rc=1" ]
 }
 
@@ -391,7 +391,7 @@ kept_orphan_run_once() {
     [ "$output" = "rc=0" ]
 }
 
-@test "keys typed while Mole worked never confirm a removal" {
+@test "keys typed while Vole worked never confirm a removal" {
     mole_run uninstall 'if uninstall_confirm "Remove 1 app?" <<< $'"'"'\n\n\n'"'"'; then echo CONFIRMED; else echo CANCELLED; fi'
     [[ "$output" == *CANCELLED* ]]
     [[ "$output" != *CONFIRMED* ]]
@@ -739,11 +739,11 @@ kept_orphan_run_once() {
 
 @test "--list prints JSON when its output is piped" {
     local apps="$HOME/.local/share/applications"
-    desktop "$apps/Mole \"Web\".desktop" "Name=Mole \"Web\"" "Exec=omarchy-launch-webapp https://example.com"
+    desktop "$apps/Vole \"Web\".desktop" "Name=Vole \"Web\"" "Exec=omarchy-launch-webapp https://example.com"
     run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/uninstall.sh" --list | cat'
     [ "$status" -eq 0 ]
     [[ "$output" == "["* ]]
-    [[ "$output" == *'"name": "Mole \"Web\"", "uninstall_name": "Mole \"Web\"", "source": "Web app"'* ]]
+    [[ "$output" == *'"name": "Vole \"Web\"", "uninstall_name": "Vole \"Web\"", "source": "Web app"'* ]]
     if command -v python3 > /dev/null; then
         python3 -c 'import json,sys; json.loads(sys.stdin.read())' <<< "$output"
     fi
@@ -870,10 +870,10 @@ $TEST_ROOT/usr/bin/tool" ]
     [ -z "$(grep -E -- '(^| )(-y|--yes|--assume-yes|purge)( |$)' "$TEST_ROOT/apt.log")" ]
     [[ "$output" == *"removed=0"* ]]
     [[ "$output" == *"restored"* ]]
-    grep -q 'REMOVED apt:gimp' "$HOME/.local/state/mole/operations.log"
+    grep -q 'REMOVED apt:gimp' "$HOME/.local/state/vole/operations.log"
 }
 
-@test "apt: nothing runs while apt or dpkg is busy, or when Mole cannot tell" {
+@test "apt: nothing runs while apt or dpkg is busy, or when Vole cannot tell" {
     fake_command sudo 'echo "$*" >> "'"$TEST_ROOT"'/sudo.log"; exit 0'
     fake_command apt-get 'exit 0'
     fake_command dpkg-query 'echo -n "ii "; exit 0'
@@ -897,13 +897,13 @@ $TEST_ROOT/usr/bin/tool" ]
     printf '[Desktop Entry]\nName=Odd\n' > "$desk/nounderscore.desktop"
     head -c 2048000 /dev/zero > "$snaps/firefox_4848.snap"
     fake_command snap '[[ "$1" == list ]] && { printf "Name Version Rev Tracking Publisher Notes\nfirefox 130.0 4848 latest/stable mozilla -\ncore22 2024 1564 latest/stable canonical base\nsnapd-desktop-integration 0.9 178 latest/stable canonical -\n"; exit 0; }; exit 1'
-    mole_run uninstall 'MOLE_SNAP_DESKTOP_DIR="'"$desk"'"; MOLE_SNAP_SNAPS_DIR="'"$snaps"'"; _inventory_snap'
+    mole_run uninstall 'mole_snapd_present() { return 0; }; MOLE_SNAP_DESKTOP_DIR="'"$desk"'"; MOLE_SNAP_SNAPS_DIR="'"$snaps"'"; _inventory_snap'
     [ "$status" -eq 0 ]
     [ "$(grep -c . <<< "$output")" -eq 1 ]
     grep -qxF $'snap\tfirefox\tFirefox\t2000\tfirefox_firefox\tfirefox\tsystem' <<< "$output"
 }
 
-@test "snap: removal goes through sudo snap remove after Mole's own confirmation, and a running snap blocks it" {
+@test "snap: removal goes through sudo snap remove after Vole's own confirmation, and a running snap blocks it" {
     fake_command sudo 'echo "$*" >> "'"$TEST_ROOT"'/sudo.log"; [[ "$1" == -* ]] && exit 0; exec "$@"'
     fake_command snap 'echo "$*" >> "'"$TEST_ROOT"'/snap.log"; [[ "$1" == remove ]] && { : > "'"$TEST_ROOT"'/gone"; exit 0; }; [[ "$1" == list ]] && { echo "Name Version Rev Tracking Publisher Notes"; [[ -e "'"$TEST_ROOT"'/gone" ]] || echo "firefox 130 4848 latest/stable mozilla -"; exit 0; }; exit 1'
     mole_run uninstall '
@@ -912,7 +912,7 @@ $TEST_ROOT/usr/bin/tool" ]
     [ "$status" -eq 0 ]
     grep -qx -- "snap remove -- firefox" "$TEST_ROOT/sudo.log"
     [[ "$output" == *"removed=0"* ]]
-    grep -q 'REMOVED snap:firefox' "$HOME/.local/state/mole/operations.log"
+    grep -q 'REMOVED snap:firefox' "$HOME/.local/state/vole/operations.log"
     # Leftovers: snap deletes ~/snap/<name> itself.
     mkdir -p "$HOME/snap/firefox" "$HOME/.config/firefox"
     mole_run uninstall 'mole_app_leftovers snap firefox firefox_firefox'
@@ -952,7 +952,7 @@ $TEST_ROOT/usr/bin/tool" ]
         restore_package_units() { echo restored; }
         remove_packages < /dev/null; echo "removed=${REMOVED[*]-}"'
     [[ "$output" == *"restored"* && "$output" != *"removed=0"* ]]
-    [ ! -e "$HOME/.local/state/mole/operations.log" ] || ! grep -q 'REMOVED apt:gimp' "$HOME/.local/state/mole/operations.log"
+    [ ! -e "$HOME/.local/state/vole/operations.log" ] || ! grep -q 'REMOVED apt:gimp' "$HOME/.local/state/vole/operations.log"
 }
 
 @test "snap: data in ~/snap/<name> is named in the plan, and --yes never removes a snap that holds data" {
@@ -967,7 +967,7 @@ $TEST_ROOT/usr/bin/tool" ]
     mole_run uninstall '
         ASSUME_YES=true; APP_KIND=(snap); APP_ID=(firefox); APP_NAME=(Firefox); SELECTED=(0)
         remove_packages < /dev/null; echo "removed=${REMOVED[*]-}"'
-    [[ "$output" == *"Firefox keeps data in ~/snap/firefox"*"run mo uninstall firefox in a terminal"* ]]
+    [[ "$output" == *"Firefox keeps data in ~/snap/firefox"*"run vole uninstall firefox in a terminal"* ]]
     [ ! -e "$TEST_ROOT/snap.log" ]
     fake_command snap '[[ "$1" == get ]] && { echo no; exit 0; }; exit 0'
     mole_run uninstall '
@@ -1086,4 +1086,489 @@ valid.desktop=$app" ]
     mole_run uninstall '_inventory_appimages | cut -f2'
     [ "$status" -eq 0 ]
     [ "$output" = valid ]
+}
+
+@test "code from apt is Microsoft's build, code from pacman is Code - OSS; codium claims its own folders" {
+    mkdir -p "$HOME/.vscode" "$HOME/.vscode-oss" "$HOME/.vscode-insiders" "$HOME/.config/Code" "$HOME/.config/Code - Insiders" "$HOME/.config/VSCodium"
+    mole_run uninstall 'mole_app_leftovers apt code code'
+    [[ "$output" == *"data	$HOME/.vscode"$'\n'* ]]
+    [[ "$output" == *"data	$HOME/.config/Code"* ]]
+    [[ "$output" != *vscode-oss* ]]
+    mole_run uninstall 'mole_app_leftovers pacman code code'
+    [ "$output" = "data	$HOME/.vscode-oss" ]
+    mole_run uninstall 'mole_app_leftovers apt code-insiders code-insiders'
+    [[ "$output" == *"data	$HOME/.vscode-insiders"* && "$output" == *"data	$HOME/.config/Code - Insiders"* ]]
+    mole_run uninstall 'mole_app_leftovers apt codium codium'
+    [[ "$output" == *"data	$HOME/.vscode-oss"* && "$output" == *"data	$HOME/.config/VSCodium"* ]]
+    # The classic snap uses the same folders, so they stay with it.
+    mole_run uninstall '
+        APP_KIND=(apt snap); APP_ID=(code code); APP_NAME=("VS Code" "VS Code"); APP_DESKTOPS=(code code_code); APP_EXEC=("" ""); SELECTED=(0)
+        package_wants_links() { :; }; collect_leftovers; printf "row=%s\n" "${LEFT_PATH[@]}"'
+    [[ "$output" != *.vscode* && "$output" != *".config/Code"* ]]
+}
+
+@test "a launcher or autostart entry is a package's leftover only when it starts the package's program" {
+    local apps="$HOME/.local/share/applications" auto="$HOME/.config/autostart"
+    mkdir -p "$HOME/Apps"
+    touch "$HOME/Apps/Cursor.AppImage"
+    desktop "$apps/cursor.desktop" "Name=Cursor" "Exec=$HOME/Apps/Cursor.AppImage"
+    desktop "$auto/cursor.desktop" "Name=Cursor" "Exec=$HOME/Apps/Cursor.AppImage"
+    fake_command dpkg-query '[[ "$1" == -L ]] && { echo /usr/bin/cursor; echo /usr/games/play; exit 0; }; exit 1'
+    mole_run uninstall 'mole_app_leftovers apt cursor-bin cursor'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    for exec in "/usr/bin/cursor %U" "env A=1 cursor --hidden" "play"; do
+        desktop "$apps/cursor.desktop" "Name=Cursor" "Exec=$exec"
+        desktop "$auto/cursor.desktop" "Name=Cursor" "Exec=$exec"
+        mole_run uninstall 'mole_app_leftovers apt cursor-bin cursor'
+        [ "$(grep -c "^cache	.*cursor.desktop$" <<< "$output")" -eq 2 ]
+    done
+    # A package whose files cannot be listed owns no launcher.
+    fake_command dpkg-query 'exit 1'
+    mole_run uninstall 'mole_app_leftovers apt cursor-bin cursor'
+    [ -z "$output" ]
+}
+
+@test "one inventory source that fails does not empty the others" {
+    local apps="$HOME/.local/share/applications" sys="$TEST_ROOT/sysapps"
+    mkdir -p "$HOME/Apps"
+    touch "$HOME/Apps/Tool.AppImage"
+    desktop "$apps/tool.desktop" "Name=Tool" "Exec=$HOME/Apps/Tool.AppImage"
+    desktop "$apps/locked.desktop" "Name=Locked" "Exec=$HOME/Apps/Tool.AppImage"
+    chmod 000 "$apps/locked.desktop"
+    desktop "$sys/gimp.desktop" "Name=GIMP" "Exec=gimp"
+    # pacman does not own the login shell (Homebrew, Nix).
+    fake_command getent 'echo "tester:x:1000:1000::/home/tester:/opt/brew/bin/fish"'
+    fake_command pacman 'case "$1" in
+        -Qoq) exit 1 ;;
+        -Qqe) echo gimp ;;
+        -Qo) shift; for f in "$@"; do echo "$f is owned by gimp 2.10-1"; done ;;
+        -Qi) printf "Name            : gimp\nInstalled Size  : 2.00 MiB\n" ;;
+        *) exit 1 ;;
+    esac'
+    mole_run uninstall 'MOLE_SYS_APPS_DIR="'"$sys"'"; _inventory_apt() { false; unset_variable_x="$no_such_variable"; }
+        _inventory_snap() { exit 7; }; _inventory_flatpak() { return 1; }; mole_list_apps'
+    [ "$status" -eq 0 ]
+    grep -qxF $'pacman\tgimp\tGIMP\t2048\tgimp\tgimp\tsystem' <<< "$output"
+    grep -q $'^appimage\ttool\tTool\t' <<< "$output"
+}
+
+@test "a path two chosen apps share is one row, and goes only once both are gone" {
+    mkdir -p "$HOME/.cache/foo" "$HOME/.config/foo"
+    local setup='
+        APP_KIND=(apt apt); APP_ID=(foo-gtk foo-qt); APP_NAME=("Foo GTK" "Foo Qt"); APP_DESKTOPS=(foo foo); APP_EXEC=("" ""); APP_KB=(1 1)
+        SELECTED=(0 1); WITH_DATA=true
+        package_wants_links() { :; }; collect_leftovers
+        echo "rows=${#LEFT_PATH[@]}"; show_plan
+        for gone in "0" "1" "0 1"; do
+            read -ra REMOVED <<< "$gone"; plan_leftover_trash; echo "gone=$gone trash=${#LEFTOVER_PATHS[@]}"
+        done'
+    fake_command apt-get 'exit 0'
+    mole_run uninstall "$setup"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"rows=2"* ]]
+    [[ "$output" == *"Leftovers to Trash: 2 items"* ]]
+    [[ "$output" == *"gone=0 trash=0"* ]]
+    [[ "$output" == *"gone=1 trash=0"* ]]
+    [[ "$output" == *"gone=0 1 trash=2"* ]]
+}
+
+@test "two installs that share an ID each have a name uninstall accepts" {
+    local setup='
+        APP_KIND=(apt snap flatpak flatpak webapp webapp); APP_ID=(vlc vlc org.a.App org.a.App HEY hey); APP_NAME=(VLC VLC App App HEY hey)
+        APP_SCOPE=(system system user extra user user); APP_KB=(1 1 1 1 1 1); APP_LAST=(0 0 0 0 0 0); APP_DESKTOPS=("" "" "" "" "" "")'
+    mole_run uninstall "$setup"'
+        print_list | cat
+        for n in apt:vlc SNAP:VLC flatpak:user:org.a.App flatpak:extra:org.a.App webapp:HEY webapp:hey; do
+            NAMES=("$n"); SELECTED=(); match_names && echo "$n=${SELECTED[*]}"
+        done
+        NAMES=(apt:vlc apt:vlc); SELECTED=(); match_names; echo "twice=${SELECTED[*]}"
+        for n in vlc org.a.App flatpak:org.a.App; do
+            NAMES=("$n"); SELECTED=(); match_names || echo "$n refused"
+        done'
+    [ "$status" -eq 0 ]
+    for n in apt:vlc snap:vlc flatpak:user:org.a.App flatpak:extra:org.a.App webapp:HEY webapp:hey; do
+        [[ "$output" == *"\"uninstall_name\": \"$n\""* ]]
+    done
+    [[ "$output" == *"apt:vlc=0"* && "$output" == *"SNAP:VLC=1"* ]]
+    [[ "$output" == *"flatpak:user:org.a.App=2"* && "$output" == *"flatpak:extra:org.a.App=3"* ]]
+    [[ "$output" == *"webapp:HEY=4"* && "$output" == *"webapp:hey=5"* ]]
+    [[ "$output" == *"twice=0"* ]]
+    [[ "$output" == *"vole uninstall snap:vlc    # VLC, Snap"* ]]
+    [[ "$output" == *"vlc refused"* && "$output" == *"org.a.App refused"* && "$output" == *"flatpak:org.a.App refused"* ]]
+}
+
+@test "an AppImage or icon another launcher uses stays, and goes when that launcher goes too" {
+    local apps="$HOME/.local/share/applications" icons="$HOME/.local/share/icons/hicolor/256x256/apps"
+    mkdir -p "$HOME/Apps" "$icons"
+    touch "$HOME/Apps/Foo.AppImage" "$HOME/Apps/Beta.AppImage" "$icons/foo.png"
+    ln -s Foo.AppImage "$HOME/Apps/latest.AppImage"
+    desktop "$apps/foo.desktop" "Name=Foo" "Exec=$HOME/Apps/Foo.AppImage" "Icon=foo"
+    desktop "$apps/foo-work.desktop" "Name=Foo Work" "Exec=$HOME/Apps/latest.AppImage --work" "Icon=$icons/foo.png"
+    desktop "$apps/beta.desktop" "Name=Beta" "Exec=$HOME/Apps/Beta.AppImage" "Icon=foo"
+    mole_run uninstall 'mole_appimage_files beta "$HOME/Apps/Beta.AppImage"'
+    [ "$output" = "$apps/beta.desktop"$'\n'"$HOME/Apps/Beta.AppImage" ]
+    mole_run uninstall 'mole_appimage_files foo "$HOME/Apps/Foo.AppImage"'
+    [ "$output" = "$apps/foo.desktop" ]
+    # A launcher that only names the file (firejail) needs it too.
+    desktop "$apps/jail.desktop" "Name=Jail" "Exec=firejail --appimage $HOME/Apps/Beta.AppImage"
+    mole_run uninstall 'mole_appimage_files beta "$HOME/Apps/Beta.AppImage"'
+    [ "$output" = "$apps/beta.desktop" ]
+    rm "$apps/jail.desktop"
+
+    local arrays='
+        APP_KIND=(appimage appimage appimage); APP_ID=(foo foo-work beta); APP_NAME=(Foo "Foo Work" Beta); APP_DESKTOPS=("" "" ""); APP_KB=(1 1 1)
+        APP_EXEC=("$HOME/Apps/Foo.AppImage" "$HOME/Apps/Foo.AppImage" "$HOME/Apps/Beta.AppImage"); APP_SCOPE=(user user user)
+        mole_trash() { shift; rm -f -- "$@"; printf "trash %s\n" "$@"; MOLE_TRASH_MOVED=$#; MOLE_TRASH_ERRORS=(); }'
+    mole_run uninstall "$arrays"'
+        SELECTED=(1); collect_leftovers; show_plan; remove_packages; echo "removed=${REMOVED[*]}"'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Foo.AppImage"*"(kept, also used by Foo)"* ]]
+    [[ "$output" == *"removed=1"* ]]
+    [ -f "$HOME/Apps/Foo.AppImage" ]
+    [ -f "$icons/foo.png" ]
+    desktop "$apps/foo-work.desktop" "Name=Foo Work" "Exec=$HOME/Apps/Foo.AppImage --work" "Icon=foo"
+    mole_run uninstall "$arrays"'
+        SELECTED=(0 1 2); collect_leftovers; remove_packages; echo "removed=${REMOVED[*]}"'
+    [[ "$output" == *"removed=0 1 2"* ]]
+    [ "$(grep -c "^trash .*Foo.AppImage$" <<< "$output")" -eq 1 ]
+    [ ! -e "$HOME/Apps/Foo.AppImage" ]
+    [ ! -e "$icons/foo.png" ]
+}
+
+@test "an unrelated interpreter does not make an app running, the app's own script does" {
+    fake_command pgrep 'exit 0'
+    fake_command dpkg-query '[[ "$1" == -L ]] && { echo /usr/share/myapp/main.py; exit 0; }; exit 1'
+    fake_proc "$TEST_ROOT/other" 100 "$(id -u)" python3 /usr/bin/python3 python3 /home/x/server.py
+    fake_proc "$TEST_ROOT/app" 100 "$(id -u)" python3 /usr/bin/python3 python3 /usr/share/myapp/main.py
+    desktop "$TEST_ROOT/sysapps/myapp.desktop" "Name=MyApp" "Exec=python3 /usr/share/myapp/main.py"
+    mole_run uninstall '
+        MOLE_SYS_APPS_DIR="'"$TEST_ROOT"'/sysapps"
+        APP_KIND=(apt); APP_ID=(myapp); APP_NAME=(MyApp); APP_DESKTOPS=(myapp); APP_EXEC=(python3); SELECTED=(0)
+        for r in other app; do _MOLE_PROC_ROOT="'"$TEST_ROOT"'/$r"; running_apps && echo "$r=blocked" || echo "$r=free"; done'
+    [ "$output" = $'other=free\napp=blocked' ]
+}
+
+@test "Vole is never offered for uninstall, and naming it says how to remove it" {
+    mole_run uninstall 'mole_package_protected vole && echo protected
+        NAMES=(Vole); match_names || echo "rc=1"'
+    [[ "$output" == *protected* ]]
+    [[ "$output" == *"run vole remove"* ]]
+}
+
+@test "control characters and broken UTF-8 in names leave --list valid JSON and the terminal clean" {
+    local apps="$HOME/.local/share/applications"
+    desktop "$apps/one.desktop" $'Name=Ctl\x01App' "Exec=omarchy-launch-webapp https://a.example"
+    desktop "$apps/two.desktop" $'Name=Esc\x1b[31mRed\xc2\x9bX' "Exec=omarchy-launch-webapp https://a.example"
+    desktop "$apps/three.desktop" $'Name=Caf\xe9' "Exec=omarchy-launch-webapp https://a.example"
+    desktop "$apps/four.desktop" "Name=Café 中文" "Exec=omarchy-launch-webapp https://a.example"
+    run bash -c 'SCRIPT_DIR="$MOLE_TEST_REPO" bash "$MOLE_TEST_REPO/bin/uninstall.sh" --list > "'"$TEST_ROOT"'/list.json"'
+    [ "$status" -eq 0 ]
+    python3 -c '
+import json, sys
+got = {a["uninstall_name"]: a["name"] for a in json.loads(open(sys.argv[1], "rb").read().decode("utf-8"))}
+want = {"one": "CtlApp", "two": "Esc[31mRedX", "three": "Caf\ufffd", "four": "Caf\u00e9 \u4e2d\u6587"}
+assert {k: got.get(k) for k in want} == want, got' "$TEST_ROOT/list.json"
+}
+
+@test "a piped --list with no apps is an empty JSON list" {
+    mole_run uninstall 'mole_list_apps() { :; }; LIST_ONLY=true; rc=0; run_once false || rc=$?; echo "rc=$rc"'
+    [ "$output" = $'[]\nrc=3' ] || [ "$output" = $'[]\n\nrc=3' ]
+    mole_run uninstall 'mole_list_apps() { :; }; LIST_ONLY=false; NAMES=(x); run_once false || true'
+    [[ "$output" == *"No removable apps found."* ]]
+}
+
+@test "the RPM note shows only where RPM is the package manager" {
+    fake_command rpm 'exit 0'
+    fake_command dpkg-query 'exit 1'
+    mole_run uninstall 'rpm_apps_note; echo end'
+    [ "$output" = end ]
+    rm "$TEST_ROOT/bin/dpkg-query"
+    hide_host_command dpkg-query
+    hide_host_command pacman
+    mole_run uninstall 'rpm_apps_note'
+    [[ "$output" == *"RPM packages are not listed yet"* ]]
+}
+
+@test "last used is found in a folder with thousands of files" {
+    mkdir -p "$HOME/.cache/tool"
+    (cd "$HOME/.cache/tool" && seq -f 'f%g' 6000 | xargs touch)
+    mole_run uninstall 'APP_KIND=(pacman); APP_ID=(tool); APP_DESKTOPS=(tool); APP_EXEC=("")
+        for n in 1 2 3; do last_used_label "$(app_last_used 0)"; done'
+    [ "$output" = $'Today\nToday\nToday' ]
+}
+
+# Two launchers on one AppImage that lives in ~/.local/share/foo, with the
+# removal stubbed: $FAIL is a path the stand-in Trash cannot move.
+shared_appimage_home() {
+    local apps="$HOME/.local/share/applications"
+    mkdir -p "$HOME/.local/share/foo" "$HOME/.config/foo" "$HOME/.cache/foo" "$HOME/.config/foo-work" "$HOME/.config/autostart"
+    touch "$HOME/.local/share/foo/Foo.AppImage"
+    desktop "$apps/foo.desktop" "Name=Foo" "Exec=$HOME/.local/share/foo/Foo.AppImage"
+    desktop "$apps/foo-work.desktop" "Name=Foo Work" "Exec=$HOME/.local/share/foo/Foo.AppImage --work"
+    desktop "$HOME/.config/autostart/foo.desktop" "Name=Foo" "Exec=$HOME/.local/share/foo/Foo.AppImage --tray"
+    SHARED_STUBS='
+        mole_list_apps() { _inventory_appimages; }; running_apps() { return 1; }
+        mole_trash() {
+            local p; shift; MOLE_TRASH_MOVED=0; MOLE_TRASH_ERRORS=()
+            for p in "$@"; do
+                if [[ "$p" == "${FAIL:-}" ]]; then MOLE_TRASH_ERRORS+=("$p: failed")
+                else rm -rf -- "$p"; MOLE_TRASH_MOVED=$((MOLE_TRASH_MOVED + 1)); fi
+            done
+            [[ ${#MOLE_TRASH_ERRORS[@]} -eq 0 ]]
+        }
+        ASSUME_YES=true; WITH_DATA=true'
+}
+
+@test "removing one of two launchers of an AppImage leaves the program's settings, cache and autostart" {
+    shared_appimage_home
+    mole_run uninstall "$SHARED_STUBS"'; NAMES=(foo); run_once false'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Foo.AppImage"*"(kept, also used by Foo Work)"* ]]
+    [[ "$output" == *"Removed: Foo"* ]]
+    [ ! -e "$HOME/.local/share/applications/foo.desktop" ]
+    for p in .local/share/foo/Foo.AppImage .config/foo .cache/foo .config/autostart/foo.desktop; do
+        [ -e "$HOME/$p" ]
+    done
+}
+
+@test "a leftover folder that holds a kept app's AppImage stays, with the reason in the plan" {
+    local apps="$HOME/.local/share/applications"
+    mkdir -p "$HOME/.local/share/foo" "$HOME/.cache/foo" "$HOME/.config/foo"
+    touch "$HOME/.local/share/foo/Bar.AppImage" "$HOME/.cache/foo/Bar2.AppImage"
+    desktop "$apps/bar.desktop" "Name=Bar" "Exec=$HOME/.local/share/foo/Bar.AppImage"
+    # Two launchers share this one, so neither owns the file.
+    desktop "$apps/bar2.desktop" "Name=Bar2" "Exec=$HOME/.cache/foo/Bar2.AppImage"
+    desktop "$apps/bar3.desktop" "Name=Bar3" "Exec=$HOME/.cache/foo/Bar2.AppImage --x"
+    mole_run uninstall '
+        mole_list_apps() { printf "apt\tfoo\tFoo\t1\tfoo\tfoo\tsystem\n"; _inventory_appimages; }
+        package_wants_links() { :; }; WITH_DATA=true
+        load_apps; SELECTED=(0); collect_leftovers; REMOVED=(0); plan_leftover_trash; show_plan
+        printf "trash=%s\n" "${LEFTOVER_PATHS[@]}"'
+    [ "$status" -eq 0 ]
+    [ "$(grep '^trash=' <<< "$output")" = "trash=$HOME/.config/foo" ]
+    [[ "$output" == *".local/share/foo "*"(kept, holds files of Bar)"* ]]
+    [[ "$output" == *".cache/foo "*"(kept, holds files of Bar"[23]")"* ]]
+}
+
+@test "an autostart entry is an AppImage's leftover only when it starts that AppImage" {
+    local auto="$HOME/.config/autostart/foo.desktop"
+    mkdir -p "$HOME/Apps"
+    touch "$HOME/Apps/Foo.AppImage"
+    fake_command dpkg-query '[[ "$1" == -L ]] && { echo /usr/bin/foo; exit 0; }; exit 1'
+    desktop "$HOME/.local/share/applications/foo.desktop" "Name=Foo" "Exec=$HOME/Apps/Foo.AppImage"
+    local setup='
+        mole_list_apps() { printf "apt\tfoo\tFoo apt\t1\tfoo\tfoo\tsystem\n"; _inventory_appimages; }
+        load_apps; SELECTED=(1); collect_leftovers; printf "row=%s\n" "${LEFT_PATH[@]}"'
+    # The apt package of the same name stays, and these start it.
+    for exec in 'sh -c "sleep 10 && foo --tray"' "$HOME/bin/start-foo.sh" "foo --tray"; do
+        desktop "$auto" "Name=Foo" "Exec=$exec"
+        mole_run uninstall "$setup"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"row=$HOME/Apps/Foo.AppImage"* ]]
+        [[ "$output" != *autostart* ]]
+    done
+    desktop "$auto" "Name=Foo" "Exec=env A=1 $HOME/Apps/Foo.AppImage --tray"
+    mole_run uninstall "$setup"
+    [[ "$output" == *"row=$auto"* ]]
+}
+
+@test "a module, a main class or a class path tells an interpreter app's process, and nothing to compare blocks" {
+    local sys="$TEST_ROOT/sysapps" me p="$TEST_ROOT/p"
+    me=$(id -u)
+    fake_command pgrep 'exit 1'
+    fake_command dpkg-query '[[ "$1" == -L ]] && { echo /usr/share/java/myapp.jar; exit 0; }; exit 1'
+    desktop "$sys/mod.desktop" "Name=M" "Exec=env A=1 python3 -m myapp %U"
+    desktop "$sys/cp.desktop" "Name=C" "Exec=java -cp /usr/share/java/myapp.jar:/usr/share/java/b.jar org.my.Main"
+    desktop "$sys/bare.desktop" "Name=B" "Exec=java -Dx=y %U"
+    fake_proc "$p/mod" 100 "$me" python3 /usr/bin/python3.10 python3 -m myapp
+    fake_proc "$p/othermod" 100 "$me" python3 /usr/bin/python3.10 python3 -m http.server
+    fake_proc "$p/main" 100 "$me" java /usr/lib/jvm/bin/java java -Xmx1g -cp /home/x/build org.my.Main
+    # Started by a wrapper that sets another main class.
+    fake_proc "$p/cp" 100 "$me" java /usr/lib/jvm/bin/java java -cp /usr/share/java/b.jar:/usr/share/java/myapp.jar Other
+    fake_proc "$p/otherjava" 100 "$me" java /usr/lib/jvm/bin/java java -cp /usr/share/java/b.jar Other
+    fake_proc "$p/editor" 100 "$me" vim /usr/bin/vim vim org.my.Main myapp
+    mole_run uninstall '
+        MOLE_SYS_APPS_DIR="'"$sys"'"; APP_KIND=(apt); APP_NAME=(X); SELECTED=(0)
+        ask() { APP_ID=("$1"); APP_DESKTOPS=("$1"); APP_EXEC=("$2"); _MOLE_PROC_ROOT="'"$p"'/$3"
+            running_apps && echo "$1/$3=blocked" || echo "$1/$3=free"; }
+        for r in mod othermod editor; do ask mod python3 $r; done
+        for r in main cp otherjava editor; do ask cp java $r; done
+        for r in otherjava editor; do ask bare java $r; done'
+    [ "$output" = $'mod/mod=blocked\nmod/othermod=free\nmod/editor=free\ncp/main=blocked\ncp/cp=blocked\ncp/otherjava=free\ncp/editor=free\nbare/otherjava=blocked\nbare/editor=free' ]
+}
+
+@test "a second pass of the app list sees the launchers as they are now" {
+    shared_appimage_home
+    mkdir -p "$HOME/.local/share/icons/hicolor/256x256/apps"
+    touch "$HOME/.local/share/icons/hicolor/256x256/apps/foo.png"
+    echo "Icon=foo" >> "$HOME/.local/share/applications/foo.desktop"
+    echo "Icon=foo" >> "$HOME/.local/share/applications/foo-work.desktop"
+    mole_run uninstall "$SHARED_STUBS"'; NAMES=(foo); run_once false; echo "== second"; NAMES=(foo-work); run_once false'
+    [ "$status" -eq 0 ]
+    [[ "${output#*== second}" != *"also used by"* ]]
+    [ ! -e "$HOME/.local/share/foo/Foo.AppImage" ]
+    [ ! -e "$HOME/.local/share/icons/hicolor/256x256/apps/foo.png" ]
+}
+
+@test "an AppImage app counts as removed by its launcher, whatever happens to the AppImage" {
+    shared_appimage_home
+    export FAIL="$HOME/.local/share/applications/foo-work.desktop"
+    mole_run uninstall "$SHARED_STUBS"'; NAMES=(foo foo-work); run_once false'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Removed: Foo"$'\n'* ]]
+    [[ "$output" == *"Not removed: 1 app"* ]]
+    # What the launcher that stayed needs is still there.
+    for p in .local/share/foo/Foo.AppImage .config/foo .config/foo-work .config/autostart/foo.desktop; do
+        [ -e "$HOME/$p" ]
+    done
+    # The other way round: the launchers go, the AppImage cannot.
+    export FAIL="$HOME/.local/share/foo/Foo.AppImage"
+    desktop "$HOME/.local/share/applications/foo.desktop" "Name=Foo" "Exec=$FAIL"
+    mole_run uninstall "$SHARED_STUBS"'; NAMES=(foo foo-work); WITH_DATA=false; run_once false'
+    [[ "$output" == *"Removed: Foo, Foo Work"* ]]
+    [[ "$output" == *"Foo.AppImage: failed"* ]]
+}
+
+@test "backslash sequences in a name reach the terminal as text, never as escape codes" {
+    local apps="$HOME/.local/share/applications"
+    desktop "$apps/bad.desktop" 'Name=Bad\033[31mRED\007' "Exec=omarchy-launch-webapp https://a.example"
+    local stubs='mole_list_apps() { _inventory_webapps; }; ASSUME_YES=true; NAMES=(bad)
+        mole_trash() { shift; rm -rf -- "$@"; MOLE_TRASH_MOVED=$#; MOLE_TRASH_ERRORS=(); }'
+    mole_run uninstall "$stubs"'; running_apps() { RUNNING=("${APP_NAME[0]}"); return 0; }; run_once false'
+    [[ "$output" == *'Quit Bad\033[31mRED\007 first'* ]]
+    mole_run uninstall "$stubs"'; run_once false'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'Removed: Bad\033[31mRED\007'* ]]
+    [[ "$output" != *$'\a'* ]]
+    # The snap line names the app too.
+    mkdir -p "$HOME/snap/tool/common"
+    mole_run uninstall '
+        APP_KIND=(snap); APP_ID=(tool); APP_NAME=("Bad\007"); APP_SCOPE=(system); SELECTED=(0); ASSUME_YES=true; remove_packages'
+    [[ "$output" == *'Bad\007 keeps data in'* ]]
+}
+
+@test "Ctrl+C at apt's question: the service of the package that stays runs again, the one that went is logged" {
+    local u="$HOME/.config/systemd/user/default.target.wants"
+    mkdir -p "$u"
+    ln -s /usr/lib/systemd/user/toold.service "$u/toold.service"
+    fake_command dpkg-query 'case "$1 ${!#}" in "-L tool") echo /usr/lib/systemd/user/toold.service ;; "-L "*) ;; "-W tool") echo ii ;; "-W dpkg") ;; *) exit 1 ;; esac'
+    fake_command systemctl 'echo "$*" >> "'"$TEST_ROOT"'/systemctl.log"'
+    # The terminal's signal reaches the shell while its command waits.
+    fake_command sudo '[[ "$1" == apt-get ]] || exit 0; kill -INT "$PPID"; exit 130'
+    mole_run uninstall '
+        APP_KIND=(apt apt flatpak); APP_ID=(tool gone org.a.App); APP_NAME=(Tool Gone App); APP_DESKTOPS=(tool gone org.a.App); APP_EXEC=("" "" ""); SELECTED=(0 1 2)
+        mole_sudo_ready() { return 0; }; mole_apt_busy() { return 1; }
+        collect_leftovers; remove_packages; echo "went on"'
+    [ "$status" -eq 130 ]
+    [[ "$output" != *"went on"* ]]
+    [ "$(tail -2 "$TEST_ROOT/systemctl.log")" = $'--user enable -- toold.service\n--user start -- toold.service' ] || { cat "$TEST_ROOT/systemctl.log"; return 1; }
+    log="$HOME/.local/state/vole/operations.log"
+    grep -q "ENABLED systemd --user: toold.service" "$log"
+    [ "$(grep -o " REMOVED .*" "$log")" = " REMOVED apt:gone (-)" ] || { cat "$log"; return 1; }
+}
+
+@test "stopped while leftovers move to the Trash: what was moved is in the log" {
+    mkdir -p "$TEST_ROOT/engine/bin" "$HOME/left" "$TEST_ROOT/trash"
+    touch "$HOME/left"/{a,b,c}
+    printf '#!/bin/bash\nshift\nfor f in "${@:1:2}"; do mv "$f" "%s/"; printf "ok\\t%%s\\tx\\n" "$f"; done\nkill -INT "$MAIN"; exit 130\n' "$TEST_ROOT/trash" > "$TEST_ROOT/engine/bin/trash-go"
+    chmod +x "$TEST_ROOT/engine/bin/trash-go"
+    mole_run uninstall 'SCRIPT_DIR="'"$TEST_ROOT/engine"'"; export MAIN=$$
+        mole_trash uninstall "$HOME/left/a" "$HOME/left/b" "$HOME/left/c"; echo "went on"'
+    [ "$status" -eq 130 ] && [[ "$output" != *"went on"* ]]
+    [ "$(grep -o " TRASHED .*" "$HOME/.local/state/vole/operations.log")" = " TRASHED $HOME/left/a (interrupted)
+ TRASHED $HOME/left/b (interrupted)" ] || { cat "$HOME/.local/state/vole/operations.log"; return 1; }
+}
+
+@test "each of two Flatpak branches has a name of its own, and goes alone" {
+    fake_command flatpak 'case "$1" in
+        list) [[ "$*" == *--columns=application,name* ]] && printf "%s\t%s\t%s\t%s\n" org.x.App App user stable org.x.App App user beta org.x.App App system stable org.y.One One user stable || printf "org.x.App\norg.y.One\n" ;;
+        uninstall) echo "$*" >> "'"$TEST_ROOT"'/flatpak.log" ;; esac'
+    mkdir -p "$HOME/.var/app/org.x.App/config" "$HOME/.local/share/flatpak/app/org.x.App/x86_64"/{stable,beta}
+    head -c 300000 /dev/zero > "$HOME/.local/share/flatpak/app/org.x.App/x86_64/beta/f"
+    mole_run uninstall '
+        _inventory_flatpak | cut -f 2,3,7
+        mole_list_apps() { _inventory_flatpak; }; load_apps; echo "kb ${APP_KB[0]} ${APP_KB[1]}"; print_list | grep -o "uninstall_name[^,]*"
+        for n in flatpak:user:org.x.App//beta flatpak:system:org.x.App org.y.One; do NAMES=("$n"); SELECTED=(); match_names && echo "$n=${SELECTED[*]}"; done
+        for n in org.x.App flatpak:user:org.x.App; do NAMES=("$n"); SELECTED=(); match_names || echo "$n refused"; done
+        WITH_DATA=true; SELECTED=(1); collect_leftovers; echo "left ${#LEFT_PATH[@]}"; remove_packages; echo "removed=${REMOVED[*]}"
+        SELECTED=(0 1 2); REMOVED=(); collect_leftovers; echo "left ${LEFT_PATH[*]}"'
+    [[ "$output" == $'org.x.App\tApp (stable)\tuser//stable\norg.x.App\tApp (beta)\tuser//beta\norg.x.App\tApp\tsystem\norg.y.One\tOne\tuser\n'* ]] || { echo "$output"; return 1; }
+    [ "$(sed -n 's/^kb \([0-9]*\) \([0-9]*\)$/\2/p' <<< "$output")" -gt 290 ]
+    [ "$(sed -n 's/^kb \([0-9]*\) \([0-9]*\)$/\1/p' <<< "$output")" -lt 100 ]
+    [ "$(grep uninstall_name <<< "$output" | cut -d'"' -f3 | paste -sd,)" = "flatpak:user:org.x.App//stable,flatpak:user:org.x.App//beta,flatpak:system:org.x.App,org.y.One" ] || { echo "$output"; return 1; }
+    [[ "$output" == *"flatpak:user:org.x.App//beta=1"* && "$output" == *"flatpak:system:org.x.App=2"* && "$output" == *"org.y.One=3"* ]] || { echo "$output"; return 1; }
+    [[ "$output" == *"flatpak:user:org.x.App refused"* && "$output" == *$'\norg.x.App refused'* ]]
+    [[ "$output" == *"vole uninstall flatpak:user:org.x.App//beta    # App (beta), Flatpak"* ]]
+    # The data stays with the branches that stay.
+    [[ "$output" == *$'left 0\nremoved=1\nleft '"$HOME/.var/app/org.x.App" ]] || { echo "$output"; return 1; }
+    [ "$(cat "$TEST_ROOT/flatpak.log")" = "uninstall --user -- org.x.App//beta" ]
+}
+
+@test "the folders a classic snap uses stay when the package of the same app goes" {
+    local desk="$TEST_ROOT/snapdesk"
+    mkdir -p "$desk" "$HOME/.config/obsidian" "$HOME/.cache/obsidian" "$HOME/.config/Obs"
+    printf '[Desktop Entry]\nName=Obsidian\nExec=obsidian\nStartupWMClass=Obs\n' > "$desk/obsidian_obsidian.desktop"
+    export NOTES
+    fake_command snap '[[ "$1" == list ]] && printf "Name Version Rev Tracking Publisher Notes\nobsidian 1.5 7 latest/stable o %s\n" "$NOTES"'
+    for NOTES in classic -; do
+        mole_run uninstall 'mole_snapd_present() { return 0; }; MOLE_SNAP_DESKTOP_DIR="'"$desk"'"
+            mole_list_apps() { printf "apt\tobsidian\tObsidian\t1\tobsidian,Obs\tobsidian\tsystem\n"; _inventory_snap; }
+            load_apps; WITH_DATA=true; SELECTED=(0); collect_leftovers; echo "scope=${APP_SCOPE[1]} left=${#LEFT_PATH[@]}"'
+        case "$NOTES" in
+            classic) [ "$output" = "scope=classic left=0" ] ;;
+            *) [ "$output" = "scope=system left=3" ] ;;
+        esac || { echo "$NOTES: $output"; return 1; }
+    done
+}
+
+@test "a web app's icon stays while another launcher shows it, by name or by path" {
+    local apps="$HOME/.local/share/applications" icons="$HOME/.local/share/icons/hicolor/256x256/apps"
+    mkdir -p "$icons"
+    touch "$icons/foo.png"
+    desktop "$apps/Foo.desktop" "Name=Foo" "Exec=omarchy-launch-webapp https://f.example" "Icon=foo"
+    desktop "$apps/Foo-Work.desktop" "Name=Work" "Exec=omarchy-launch-webapp https://w.example" "Icon=$icons/foo.png"
+    local arrays='APP_KIND=(webapp webapp); APP_ID=(Foo Foo-Work); APP_NAME=(Foo Work); APP_DESKTOPS=("" ""); APP_KB=(4 4); APP_EXEC=("" ""); APP_SCOPE=(user user)'
+    mole_run uninstall "$arrays"'; SELECTED=(0); collect_leftovers; printf "%s\n" "${LEFT_PATH[@]}"'
+    [ "$output" = "$apps/Foo.desktop" ] || { echo "$output"; return 1; }
+    # Both chosen: it goes with them.
+    mole_run uninstall "$arrays"'; SELECTED=(0 1); collect_leftovers; printf "%s\n" "${LEFT_PATH[@]}" | grep -c foo.png'
+    [ "$output" = 1 ]
+    desktop "$apps/Foo-Work.desktop" "Name=Work" "Exec=x" "Icon=foo"
+    mole_run uninstall "$arrays"'; SELECTED=(0); collect_leftovers; printf "%s\n" "${LEFT_PATH[@]}"'
+    [ "$output" = "$apps/Foo.desktop" ]
+}
+
+@test "one launcher that cannot be read does not make the icons and classes of the others look unused" {
+    local apps="$HOME/.local/share/applications" icons="$HOME/.local/share/icons/hicolor/256x256/apps"
+    mkdir -p "$icons"
+    touch "$icons/foo.png"
+    desktop "$apps/aaa.desktop" "Name=A" "Exec=a"
+    desktop "$apps/one.desktop" "Name=One" "Exec=$HOME/One.AppImage" "Icon=foo" "StartupWMClass=VoleTwin"
+    desktop "$apps/two.desktop" "Name=Two" "Exec=$HOME/Two.AppImage" "Icon=foo" "StartupWMClass=VoleTwin"
+    chmod 000 "$apps/aaa.desktop"
+    mole_run uninstall 'mole_appimage_files one "$HOME/One.AppImage"; echo "class=$(mole_desktop_wmclass_id "'"$apps"'/one.desktop")"'
+    [ "$output" = "$apps/one.desktop"$'\n'"$HOME/One.AppImage"$'\n'"class=" ] || { echo "$output"; return 1; }
+}
+
+@test "the uninstaller itself is not the app a shell starts, another shell is" {
+    local sys="$TEST_ROOT/sysapps"
+    fake_command pgrep 'exit 1'
+    fake_command dpkg-query 'exit 1'
+    desktop "$sys/shy.desktop" "Name=Shy" "Exec=bash -c voleshy"
+    cat > "$TEST_ROOT/run" << 'EOF_RUN'
+source "$MOLE_TEST_REPO/bin/uninstall.sh" --yes voleshy
+MOLE_SYS_APPS_DIR="$SYS"; APP_KIND=(apt); APP_ID=(shy); APP_NAME=(Shy); APP_DESKTOPS=(shy); APP_EXEC=(bash)
+interpreter_app_running 0 && echo blocked || echo free
+EOF_RUN
+    # Also below a wrapper that names vole and the app, as a terminal's does.
+    printf 'bash "%s" --yes voleshy; true\n' "$TEST_ROOT/run" > "$TEST_ROOT/wrap"
+    export SYS="$sys" SCRIPT_DIR="$MOLE_TEST_REPO"
+    run bash "$TEST_ROOT/wrap" vole uninstall voleshy
+    [ "$output" = free ] || { echo "$output"; return 1; }
+    bash -c 'sleep 30; true' voleshy &
+    OWNER_PID=$!
+    run bash "$TEST_ROOT/run" --yes voleshy
+    pkill -P "$OWNER_PID" || true
+    [ "$output" = blocked ]
 }
