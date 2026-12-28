@@ -92,7 +92,7 @@ build_deb() {
     sed 's|^Exec=vole-gui|Exec=/usr/bin/vole-gui|' "$tree/gui/data/$APP_ID.desktop" > "$root/usr/share/applications/$APP_ID.desktop"
     grep -q '^Exec=/usr/bin/vole-gui\( \|$\)' "$root/usr/share/applications/$APP_ID.desktop" \
         || die "gui/data/$APP_ID.desktop has no 'Exec=vole-gui' line to point at /usr/bin/vole-gui."
-    if grep -v '^Exec=/usr/bin/vole-gui\( \|$\)' "$root/usr/share/applications/$APP_ID.desktop" | grep -q '^Exec='; then
+    if awk '/^Exec=/ && !/^Exec=\/usr\/bin\/vole-gui( |$)/ { other = 1 } END { exit !other }' "$root/usr/share/applications/$APP_ID.desktop"; then
         die "gui/data/$APP_ID.desktop has an Exec line that does not start vole-gui."
     fi
 

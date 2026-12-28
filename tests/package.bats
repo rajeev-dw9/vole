@@ -605,7 +605,8 @@ gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor" ]
         head -c "$keep" "$RUN_FILE" > "$cut"
         run bash "$cut"
         [ "$status" -ne 0 ] || { echo "$keep: $output"; return 1; }
-        [[ "$output" == *"syntax error"* ]]
+        # Newer versions of bash name an open quote without "syntax error".
+        [[ "$output" == *"syntax error"* || "$output" == *"unexpected EOF"* ]] || { echo "$keep: $output"; return 1; }
         [[ "$output" != *"installed in"* ]]
         nothing_installed
     done
